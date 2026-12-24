@@ -1,51 +1,69 @@
 @startuml
 title Негативный сценарий №1: спуфинг GNSS (цель безопасности №1)
+
 skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
 skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
 
 participant "Атакующий\n(радиоканал GNSS)" as ATT #DDDDDD
 participant "GNSS" as GNSS #F8CECC
-participant "МБ" as MB #D5E8D4
 participant "Верификатор\nпозиции" as PV #FFF2CC
 participant "ИНС" as INS #D5E8D4
-participant "Самодиагностика" as DIAG #FFF2CC
 participant "ЦСУ" as CSU #D5E8D4
 participant "Управление\nперемещением" as NAV #D5E8D4
 participant "Журнал\nсобытий" as LOG #D5E8D4
 
-ATT -> GNSS : ложный сигнал (уводит в сторону от зоны)
-GNSS -> GNSS : принимает ложную позицию
+ATT -> GNSS : ложный сигнал, уводящий координаты за границу зоны
+activate GNSS
+GNSS -> GNSS : приём ложной позиции
+deactivate GNSS
 
-== Попытка 1: прямое воздействие на навигацию ==
-
-GNSS -> MB : send(dst=NAV, op=position)
-MB --> GNSS : DENY (поток GNSS -> NAV отсутствует в политике)
-MB -> DIAG : health_metrics(POLICY_VIOLATION)
-DIAG -> CSU : health_decision (зафиксировано нарушение политики)
-CSU -> LOG : append(event: "policy_violation")
-
-== Попытка 2: передать позицию через разрешённый путь ==
-
-GNSS -> MB : send(dst=PV, op=gnss_position)
-MB -> PV : ALLOW (низкоцелостный -> повышающая целостность)
-INS -> MB : send(dst=PV, op=ins_position)
-MB -> PV : ALLOW
-PV -> PV : |GNSS - ИНС| > порога?
-
-note right of PV
-  Расхождение превышает порог.
-  GNSS помечается недостоверным.
+note over GNSS, NAV
+  Прямой маршрут GNSS → Управление перемещением
+  не предусмотрен политикой разрешённых потоков.
+  Навигационные данные GNSS поступают только
+  в Верификатор позиции.
 end note
 
-PV -> MB : send(dst=CSU, op=verified_position, anomaly_flag=true, source=INS)
-MB -> CSU : ALLOW
-CSU -> CSU : anomaly_flag=true => продолжать нельзя
-CSU -> NAV : command(land)
-CSU -> LOG : append(event: "gnss_anomaly, landing")
+GNSS -> PV : gnss_position
+activate PV
+INS -> PV : ins_position
+PV -> PV : кросс-проверка GNSS и ИНС
+
+alt Расхождение превышает допустимый порог
+  note right of PV
+    GNSS признаётся недостоверным.
+    Для оценки позиции используется ИНС.
+  end note
+  PV -> CSU : verified_position\n(anomaly_flag = true, source = INS)
+  deactivate PV
+  activate CSU
+  CSU -> CSU : решение: продолжать нельзя
+  CSU -> NAV : command(land)
+  activate NAV
+  NAV -> NAV : выполнение команды посадки
+  deactivate NAV
+  CSU -> LOG : append("gnss_anomaly, landing")
+  activate LOG
+  LOG -> LOG : сохранение события
+  deactivate LOG
+  deactivate CSU
+else Расхождение не обнаружено
+  PV -> CSU : verified_position\n(anomaly_flag = false)
+  deactivate PV
+  activate CSU
+  CSU -> NAV : команда продолжения полёта
+  activate NAV
+  NAV -> NAV : выполнение команды
+  deactivate NAV
+  deactivate CSU
+end
 
 note over CSU, LOG
-  Итог: БЛА не вышел из авторизованной зоны.
-  Цена: потеря доступности (посадка), цель №1 сохранена.
+  Цель безопасности № 1 сохраняется:
+  БЛА не должен выйти из авторизованной зоны.
+  Возможная цена защиты — потеря доступности
+  из-за безопасной посадки.
 end note
 @enduml
