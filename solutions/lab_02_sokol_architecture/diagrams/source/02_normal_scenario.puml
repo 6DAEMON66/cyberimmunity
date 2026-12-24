@@ -5,6 +5,7 @@ skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
+skinparam ArrowColor #000000
 skinparam maxMessageSize 170
 
 legend bottom right
@@ -28,7 +29,9 @@ participant "Журнал\nсобытий" as LOG #D5E8D4
 
 == Шаги 1–2. Телеметрия и анализ позиционирования ==
 
+activate COM
 COM -> TF : 1. Передача пакета телеметрии
+deactivate COM
 activate TF
 TF -> TF : 2. Проверка подписи, формата\nи защита от повтора (anti-replay)
 TF -> PV : 3. Проверенная телеметрия
