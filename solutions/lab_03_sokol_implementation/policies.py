@@ -29,6 +29,7 @@ ALLOWED_FLOWS = {
     ("DefectDetector", "DetectionValidator", "detection_result"),
     ("DetectionValidator", "CSU", "checked_defect_record"),
     ("CSU", "EventLog", "append"),
+    ("SelfDiagnostics", "CSU", "health_decision"),
 }
 
 HEALTH_STATUS_CODES = frozenset({
