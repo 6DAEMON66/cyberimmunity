@@ -57,7 +57,6 @@ alt Пакет не прошёл проверку
 else Пакет прошёл проверку
   TF -> PV : checked_telemetry
   activate PV
-  deactivate TF
   PV -> PV : использовать проверенную телеметрию\nпри кросс-проверке позиции
   deactivate PV
   note over PV, CSU
