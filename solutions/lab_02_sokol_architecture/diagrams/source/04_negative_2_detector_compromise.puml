@@ -1,41 +1,60 @@
 @startuml
-title Негативный сценарий №2: компрометация модуля детекции (цель безопасности №2)
+title НС-2. Компрометация модуля детекции
 skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
-participant "Атакующий\n(вредоносное изображение)" as ATT #DDDDDD
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+skinparam ArrowColor #000000
+skinparam maxMessageSize 150
+
+legend bottom right
+  <color:#FF0000>Красные стрелки</color> — путь атаки
+  Чёрные стрелки — проверка и реакция защиты
+endlegend
+
+participant "Атакующий" as ATT #DDDDDD
 participant "Камера" as CAM #F8CECC
 participant "Модуль\nдетекции" as DET #F8CECC
-participant "МБ" as MB #D5E8D4
 participant "Валидатор\nдетекции" as DV #FFF2CC
 participant "ЦСУ" as CSU #D5E8D4
 participant "Журнал\nсобытий" as LOG #D5E8D4
 
-ATT -> CAM : подготовленное изображение (эксплойт в ML-библиотеке)
-CAM -> DET : image
-DET -> DET : исполнение вредоносного кода\n(модуль под контролем атакующего)
+ATT -[#FF0000]> CAM : 1. Передать вредоносный снимок
+activate CAM
+CAM -[#FF0000]> DET : 2. Передать изменённое изображение
+deactivate CAM
+activate DET
+DET -[#FF0000]> DET : 3. Запустить вредоносный код
+DET -[#FF0000,dashed]x LOG : 4. Попытка записать данные напрямую\n(прямой путь запрещён)
+DET -[#FF0000,dashed]x CSU : 5. Попытка управлять ЦСУ\n(прямой путь запрещён)
+DET -[#FF0000]> DV : 6. Передать подменённый результат
+deactivate DET
 
-== Попытка 1: писать в журнал напрямую ==
-DET -> MB : send(dst=LOG, op=append)
-MB --> DET : DENY (журнал принимает записи только от ЦСУ)
+activate DV
+DV -> DV : 7. Проверить тип, координаты\nи достоверность результата
 
-== Попытка 2: управлять ЦСУ ==
-DET -> MB : send(dst=CSU, op=command(land))
-MB --> DET : DENY (детекция -> ЦСУ напрямую не разрешено)
-
-== Попытка 3: ложный результат через легальный путь ==
-DET -> MB : send(dst=DV, op=detection_result, data=мусор/ложь)
-MB -> DV : ALLOW
-DV -> DV : проверка схемы, enum, координат,\nconfidence, частоты, N кадров подряд
-alt невалидная запись
-  DV --> DET : отбросить
-  DV -> CSU : event: detector_misbehavior
-  CSU -> LOG : append(event: "detector_misbehavior")
-else правдоподобная ложная запись
-  DV -> CSU : checked_defect_record (confidence_level=низкий)
-  CSU -> LOG : append(defect_record, достоверность помечена)
+alt Результат недостоверен
+  DV --> DET : 8а. Отклонить результат
+  DV -> CSU : 9а. Сообщить об ошибке детектора
+  activate CSU
+  CSU -> LOG : 10а. Записать факт отклонения
+  activate LOG
+  LOG -> LOG : Сохранить событие
+  deactivate LOG
+  deactivate CSU
+else Результат выглядит правдоподобно
+  DV -> CSU : 8б. Передать результат\nс низкой достоверностью
+  activate CSU
+  CSU -> LOG : 9б. Сохранить с отметкой достоверности
+  activate LOG
+  LOG -> LOG : Сохранить запись
+  deactivate LOG
+  deactivate CSU
   note right of LOG
-    Остаточный риск: правдоподобный обман
-    проходит; запись помечена уровнем достоверности
+    Остаточный риск: правдоподобная подмена
+    может пройти проверку. В журнале
+    остаётся отметка о низкой достоверности.
   end note
 end
+deactivate DV
 @enduml
