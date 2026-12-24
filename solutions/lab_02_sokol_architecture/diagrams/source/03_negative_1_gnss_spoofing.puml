@@ -1,41 +1,69 @@
 @startuml
-title Негативный сценарий №1: спуфинг GNSS (цель безопасности №1)
+title НС-1. Подмена сигнала GNSS
 skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
-participant "Атакующий\n(радиоканал GNSS)" as ATT #DDDDDD
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+skinparam ArrowColor #000000
+skinparam maxMessageSize 150
+
+legend bottom right
+  <color:#FF0000>Красные стрелки</color> — путь атаки
+  Чёрные стрелки — проверка и реакция защиты
+endlegend
+
+participant "Атакующий" as ATT #DDDDDD
 participant "GNSS" as GNSS #F8CECC
-participant "МБ" as MB #D5E8D4
 participant "Верификатор\nпозиции" as PV #FFF2CC
 participant "ИНС" as INS #D5E8D4
 participant "ЦСУ" as CSU #D5E8D4
 participant "Управление\nперемещением" as NAV #D5E8D4
 participant "Журнал\nсобытий" as LOG #D5E8D4
 
-ATT -> GNSS : ложный сигнал (уводит в сторону от зоны)
-GNSS -> GNSS : принимает ложную позицию
+ATT -[#FF0000]> GNSS : 1. Подменить сигнал GNSS
+activate GNSS
+GNSS -[#FF0000]> GNSS : 2. Принять ложные координаты
+GNSS -[#FF0000,dashed]x NAV : 3. Попытка обойти проверку\n(прямой путь запрещён)
+GNSS -[#FF0000]> PV : 4. Передать ложные координаты
+deactivate GNSS
 
-== Попытка 1: прямое воздействие на навигацию ==
-GNSS -> MB : send(dst=NAV, op=position)
-MB --> GNSS : DENY (поток GNSS -> NAV не разрешён политикой)
-MB -> LOG : policy_violation (через ЦСУ)
+activate PV
+activate INS
+INS -> PV : 5. Передать данные ИНС
+deactivate INS
+PV -> PV : 6. Сравнить GNSS и ИНС
 
-== Попытка 2: подсунуть позицию через разрешённый путь ==
-GNSS -> MB : send(dst=PV, op=gnss_position)
-MB -> PV : ALLOW (низкоцелостный -> повышающая целостность)
-INS -> MB : send(dst=PV, op=ins_position)
-MB -> PV : ALLOW
-PV -> PV : |GNSS - ИНС| > порога?
-note right of PV
-  Расхождение превышает порог
-  => GNSS помечается недостоверным
-end note
-PV -> MB : send(dst=CSU, op=verified_position, anomaly_flag=true, source=INS)
-MB -> CSU : ALLOW
-CSU -> CSU : anomaly_flag=true => продолжать нельзя
-CSU -> NAV : command(land)
-CSU -> LOG : append(event: "gnss_anomaly, landing")
-note over CSU, LOG
-  Итог: БЛА не вышел из авторизованной зоны.
-  Цена: потеря доступности (посадка), цель №1 сохранена.
+alt Обнаружено расхождение
+  note right of PV
+    GNSS признаётся недостоверным.
+    Для оценки позиции используется ИНС.
+  end note
+  PV -> CSU : 7. Сообщить об аномалии
+  activate CSU
+  CSU -> CSU : 8. Запретить продолжение полёта
+  CSU -> NAV : 9. Начать аварийную посадку
+  activate NAV
+  NAV -> NAV : Выполнить посадку
+  deactivate NAV
+  CSU -> LOG : 10. Записать атаку и посадку
+  activate LOG
+  LOG -> LOG : Сохранить событие
+  deactivate LOG
+  deactivate CSU
+else Расхождение не обнаружено
+  PV -> CSU : 7. Передать проверенную позицию
+  activate CSU
+  CSU -> NAV : 8. Продолжить полёт
+  activate NAV
+  NAV -> NAV : Выполнить команду
+  deactivate NAV
+  deactivate CSU
+end
+deactivate PV
+
+note over CSU,LOG
+  Цель безопасности № 1 сохраняется:
+  БЛА не выходит из разрешённой зоны.
+  Возможная цена защиты — безопасная посадка.
 end note
 @enduml
