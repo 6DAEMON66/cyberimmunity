@@ -1,47 +1,60 @@
 @startuml
 title Негативный сценарий №2: компрометация модуля детекции (цель безопасности №2)
+
 skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
 skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
 
 participant "Атакующий\n(вредоносное изображение)" as ATT #DDDDDD
 participant "Камера" as CAM #F8CECC
 participant "Модуль\nдетекции" as DET #F8CECC
-participant "МБ" as MB #D5E8D4
 participant "Валидатор\nдетекции" as DV #FFF2CC
 participant "ЦСУ" as CSU #D5E8D4
 participant "Журнал\nсобытий" as LOG #D5E8D4
 
-ATT -> CAM : подготовленное изображение (эксплойт в ML-библиотеке)
+ATT -> CAM : подготовленное изображение
+activate CAM
 CAM -> DET : image
-DET -> DET : исполнение вредоносного кода\n(модуль под контролем атакующего)
+deactivate CAM
+activate DET
+DET -> DET : обработка изображения\n(возможное выполнение вредоносного кода)
 
-== Попытка 1: писать в журнал напрямую ==
+note over DET, LOG
+  Прямые маршруты Модуль детекции → ЦСУ
+  и Модуль детекции → Журнал не предусмотрены.
+  Результат детекции может передаваться только
+  Валидатору детекции.
+end note
 
-DET -> MB : send(dst=LOG, op=append)
-MB --> DET : DENY (журнал принимает записи только от ЦСУ)
+DET -> DV : detection_result (возможная подмена)
+deactivate DET
+activate DV
+DV -> DV : проверка схемы, типа, координат,\nconfidence и повторяемости по кадрам
 
-== Попытка 2: управлять ЦСУ ==
-
-DET -> MB : send(dst=CSU, op=command(land))
-MB --> DET : DENY (прямой поток детекции -> ЦСУ отсутствует в политике)
-
-== Попытка 3: передать ложный результат через разрешённый путь ==
-
-DET -> MB : send(dst=DV, op=detection_result, data=мусор/ложь)
-MB -> DV : ALLOW
-DV -> DV : проверка схемы, enum, координат,\nconfidence, частоты и N кадров
-
-alt Невалидная запись
-  DV -> CSU : checked_defect_record(valid=false, reason=...)
-  CSU -> LOG : append(event: "detector_misbehavior")
-else Правдоподобная запись
-  DV -> CSU : checked_defect_record(valid=true, confidence_level=...)
-  CSU -> LOG : append(defect_record, достоверность помечена)
+alt Результат не прошёл проверку
+  DV -> CSU : checked_defect_record(valid = false, reason = ...)
+  deactivate DV
+  activate CSU
+  CSU -> LOG : append("detector_misbehavior")
+  activate LOG
+  LOG -> LOG : сохранение события об отклонении
+  deactivate LOG
+  deactivate CSU
+else Результат выглядит правдоподобно
+  DV -> CSU : checked_defect_record(valid = true,\nconfidence_level = ...)
+  deactivate DV
+  activate CSU
+  CSU -> LOG : append(defect_record, confidence_level)
+  activate LOG
+  LOG -> LOG : сохранение записи с уровнем достоверности
+  deactivate LOG
+  deactivate CSU
   note right of LOG
-    Остаточный риск: правдоподобный обман
-    может пройти проверку; запись сохраняет
-    признак уровня достоверности.
+    Остаточный риск: правдоподобный ложный
+    результат может пройти проверку.
+    Поэтому в записи сохраняется уровень
+    достоверности.
   end note
 end
 @enduml
