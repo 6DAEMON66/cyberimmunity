@@ -922,11 +922,21 @@ class CSU(BaseEntity):
         lat: float | None = None,
         lon: float | None = None,
     ):
+        position = {"lat": float(lat or 0.0), "lon": float(lon or 0.0)}
+
+        # Команду посадки отправляем только один раз. Дополнительные
+        # аномалии после её начала всё равно фиксируем в журнале ЦСУ.
         if self.landed:
+            self._append_event(
+                "WARNING",
+                (
+                    f"Дополнительная аномалия после начала посадки: {reason}. "
+                    f"Позиция: ({position['lat']:.6f}, {position['lon']:.6f})"
+                ),
+            )
             return
 
         self.landed = True
-        position = {"lat": float(lat or 0.0), "lon": float(lon or 0.0)}
         self.send(
             "MotionControl",
             "nav_command",
