@@ -4,8 +4,6 @@ title Штатный сценарий БЛА «Сокол» (один цикл �
 skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
 skinparam sequenceMessageAlign center
-skinparam ParticipantPadding 12
-skinparam BoxPadding 8
 skinparam responseMessageBelowArrow true
 skinparam maxMessageSize 170
 
@@ -31,26 +29,52 @@ participant "Журнал\nсобытий" as LOG #D5E8D4
 == Шаги 1–2. Телеметрия и анализ позиционирования ==
 
 COM -> TF : 1. Передача пакета телеметрии
+activate TF
 TF -> TF : 2. Проверка подписи, формата\nи защита от повтора (anti-replay)
 TF -> PV : 3. Проверенная телеметрия
+activate PV
+deactivate TF
+
+activate GNSS
 GNSS -> PV : 4. Координаты спутников (GNSS)
+deactivate GNSS
+
+activate INS
 INS -> PV : 5. Инерциальные данные (ИНС)
+deactivate INS
+
 PV -> PV : 6. Кросс-проверка координат\n(GNSS / ИНС / телеметрия)
 PV -> CSU : 7. Подтверждённая позиция\n(anomaly_flag = false)
+activate CSU
 PV -> DV : 8. Подтверждённая позиция\n(для привязки дефектов)
+activate DV
+deactivate PV
 
 == Шаг 3. Решение № 1 — проверка маршрута ==
 
 CSU -> NAV : 9. Запрос расчёта параметров полёта
+activate NAV
 NAV -> NAV : 10. Расчёт азимута и дистанции
 NAV -> CSU : 11. Азимут, дистанция, статус точки
+deactivate NAV
 CSU -> CSU : 12. Позиция в разрешённой зоне\nи нет аномалий?
 
 alt Решение: продолжать полёт
   CSU -> LOG : 13. Запись в журнал\n«позиция в норме»
+  activate LOG
+  LOG -> LOG : Сохранение записи
+  deactivate LOG
+  deactivate CSU
 else Решение: аварийная посадка
   CSU -> NAV : 13а. Команда на посадку
+  activate NAV
+  NAV -> NAV : Выполнение команды посадки
+  deactivate NAV
   CSU -> LOG : 13б. Запись в журнал\n«посадка: сбой позиции»
+  activate LOG
+  LOG -> LOG : Сохранение записи
+  deactivate LOG
+  deactivate CSU
   break Выход из цикла после аварийной посадки по позиции
     note over CSU,NAV
       Полётное задание прекращается.
@@ -62,12 +86,22 @@ end
 
 == Шаг 4. Обработка изображения ==
 
+activate CAM
 CAM -> DET : 14. Передача снимка дороги
+deactivate CAM
+activate DET
 DET -> DET : 15. Поиск дефектов на снимке
 DET -> DV : 16. Данные о найденном дефекте
+deactivate DET
 DV -> DV : 17. Валидация типа дефекта и координат\nв коридоре; подтверждение по N кадрам
 DV -> CSU : 18. Проверенная запись о дефекте
+deactivate DV
+activate CSU
 CSU -> LOG : 19. Сохранение дефекта в журнал
+activate LOG
+LOG -> LOG : Append-only запись
+deactivate LOG
+deactivate CSU
 
 == Шаги 5–6. Самодиагностика и решение № 2 ==
 
@@ -75,15 +109,29 @@ note over DIAG
   Статусы подсистем поступают в систему самодиагностики:
   heartbeat и код состояния.
 end note
+activate DIAG
 DIAG -> DIAG : 20. Проверка кодов по whitelist\nи контроль таймаутов
 DIAG -> CSU : 21. Итоговый статус исправности БЛА
+deactivate DIAG
+activate CSU
 CSU -> CSU : 22. Все системы в норме\nдля продолжения?
 
 alt Решение: продолжать полёт
   CSU -> LOG : 23. Запись в журнал\n«системы в норме»
+  activate LOG
+  LOG -> LOG : Сохранение записи
+  deactivate LOG
+  deactivate CSU
 else Решение: аварийная посадка
   CSU -> NAV : 23а. Команда на посадку
+  activate NAV
+  NAV -> NAV : Выполнение команды посадки
+  deactivate NAV
   CSU -> LOG : 23б. Запись в журнал\n«посадка: отказ системы»
+  activate LOG
+  LOG -> LOG : Сохранение записи
+  deactivate LOG
+  deactivate CSU
   break Выход из цикла после отказа системы
     note over CSU,NAV
       Полётное задание прекращается.
@@ -93,6 +141,8 @@ end
 
 == Шаг 7. Повтор цикла ==
 
+activate CSU
 CSU -> CSU : 24. Возврат к шагу 1
+deactivate CSU
 
 @enduml
