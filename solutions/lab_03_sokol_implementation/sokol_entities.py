@@ -544,19 +544,22 @@ class DefectDetector(BaseEntity):
 
         result = dict(candidate)
         result["frame_id"] = frame.get("frame_id")
+        result["seq"] = frame.get("seq", frame.get("frame_id"))
         self.send("DetectionValidator", "detection_result", result)
 
 
 class DetectionValidator(BaseEntity):
-    """12. Проверяет результат детекции перед передачей в ЦСУ."""
+    """12. Проверяет результат детекции и связывает его с позицией того же цикла."""
 
     ALLOWED_TYPES = {"POTHOLE", "CRACK", "MARKING_WEAR"}
     IMAGE_WIDTH = 1920
     IMAGE_HEIGHT = 1080
+    PENDING_TIMEOUT_SECONDS = 3.0
 
     def __init__(self, **kwargs):
         super().__init__("DetectionValidator", **kwargs)
-        self.current_position: dict[str, Any] | None = None
+        self.positions_by_seq: dict[int, dict[str, Any]] = {}
+        self.pending_results: dict[int, list[tuple[float, dict[str, Any]]]] = defaultdict(list)
         self.observed_frames: dict[str, set[int]] = defaultdict(set)
         self.confirmed_types: set[str] = set()
 
@@ -572,12 +575,43 @@ class DetectionValidator(BaseEntity):
         data = message["data"]
 
         if operation == "verified_position":
-            self.current_position = data
+            try:
+                seq = int(data["seq"])
+            except (KeyError, TypeError, ValueError):
+                self._reject("Проверенная позиция не содержит номер цикла")
+                return
+
+            self.positions_by_seq[seq] = data
+            waiting = self.pending_results.pop(seq, [])
+            for _, result in waiting:
+                self._validate_result(result, data)
+
+            # Не храним неограниченную историю координат.
+            for old_seq in sorted(self.positions_by_seq)[:-64]:
+                self.positions_by_seq.pop(old_seq, None)
             return
 
         if operation != "detection_result":
             return
 
+        try:
+            seq = int(data.get("seq", data.get("frame_id")))
+        except (TypeError, ValueError):
+            self._reject("Результат детекции не содержит номер цикла")
+            return
+
+        position = self.positions_by_seq.get(seq)
+        if position is None:
+            self.pending_results[seq].append((time.monotonic(), dict(data)))
+            return
+
+        self._validate_result(data, position)
+
+    def _validate_result(
+        self,
+        data: dict[str, Any],
+        position: dict[str, Any],
+    ):
         defect_type = data.get("type")
         confidence = data.get("confidence", 0.0)
         frame_id = data.get("frame_id")
@@ -609,8 +643,8 @@ class DetectionValidator(BaseEntity):
             self._reject("Координаты дефекта выходят за границы изображения")
             return
 
-        if self.current_position is None or self.current_position.get("anomaly_flag"):
-            self._reject("Нет проверенной позиции для привязки дефекта")
+        if position.get("anomaly_flag"):
+            self._reject("Позиция цикла недостоверна — дефект нельзя привязать к маршруту")
             return
 
         if frame_id in self.observed_frames[defect_type]:
@@ -634,11 +668,32 @@ class DetectionValidator(BaseEntity):
                 "frame_ids": sorted(self.observed_frames[defect_type]),
                 "image_coordinates": {"x": x, "y": y},
                 "position": {
-                    "lat": self.current_position["lat"],
-                    "lon": self.current_position["lon"],
+                    "lat": position["lat"],
+                    "lon": position["lon"],
                 },
             },
         )
+
+    def maintenance(self):
+        now = time.monotonic()
+        expired = []
+        for seq, results in self.pending_results.items():
+            kept = []
+            for created_at, result in results:
+                if now - created_at > self.PENDING_TIMEOUT_SECONDS:
+                    expired.append((seq, result))
+                else:
+                    kept.append((created_at, result))
+            self.pending_results[seq] = kept
+
+        for seq, _ in expired:
+            self._reject(
+                f"Для результата детекции цикла {seq} не получена проверенная позиция"
+            )
+
+        # Ограничиваем и очередь результатов, если входной поток содержит неверные seq.
+        for old_seq in sorted(self.pending_results)[:-64]:
+            self.pending_results.pop(old_seq, None)
 
 
 class SelfDiagnostics(BaseEntity):
