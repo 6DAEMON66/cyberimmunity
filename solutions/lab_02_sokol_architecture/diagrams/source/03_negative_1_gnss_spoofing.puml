@@ -5,6 +5,7 @@ skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
+skinparam ArrowColor #000000
 
 participant "Атакующий\n(радиоканал GNSS)" as ATT #DDDDDD
 participant "GNSS" as GNSS #F8CECC
@@ -17,7 +18,6 @@ participant "Журнал\nсобытий" as LOG #D5E8D4
 ATT -> GNSS : ложный сигнал, уводящий координаты за границу зоны
 activate GNSS
 GNSS -> GNSS : приём ложной позиции
-deactivate GNSS
 
 note over GNSS, NAV
   Прямой маршрут GNSS → Управление перемещением
@@ -27,8 +27,11 @@ note over GNSS, NAV
 end note
 
 GNSS -> PV : gnss_position
+deactivate GNSS
 activate PV
+activate INS
 INS -> PV : ins_position
+deactivate INS
 PV -> PV : кросс-проверка GNSS и ИНС
 
 alt Расхождение превышает допустимый порог
@@ -37,7 +40,6 @@ alt Расхождение превышает допустимый порог
     Для оценки позиции используется ИНС.
   end note
   PV -> CSU : verified_position\n(anomaly_flag = true, source = INS)
-  deactivate PV
   activate CSU
   CSU -> CSU : решение: продолжать нельзя
   CSU -> NAV : command(land)
@@ -51,7 +53,6 @@ alt Расхождение превышает допустимый порог
   deactivate CSU
 else Расхождение не обнаружено
   PV -> CSU : verified_position\n(anomaly_flag = false)
-  deactivate PV
   activate CSU
   CSU -> NAV : команда продолжения полёта
   activate NAV
@@ -59,6 +60,7 @@ else Расхождение не обнаружено
   deactivate NAV
   deactivate CSU
 end
+deactivate PV
 
 note over CSU, LOG
   Цель безопасности № 1 сохраняется:
