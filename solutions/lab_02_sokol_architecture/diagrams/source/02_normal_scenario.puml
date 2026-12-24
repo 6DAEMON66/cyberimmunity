@@ -1,13 +1,14 @@
 @startuml
-title Штатный сценарий БЛА «Сокол» (один цикл полётного задания)
+title Штатный сценарий БЛА «Сокол» — один цикл полётного задания
 skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
 skinparam sequenceMessageAlign center
-skinparam ParticipantPadding 8
-legend right
-  <back:#F8CECC>  </back> низкоцелостная
-  <back:#FFF2CC>  </back> повышающая целостность
-  <back:#D5E8D4>  </back> высокоцелостная
+skinparam responseMessageBelowArrow true
+skinparam ArrowColor #000000
+skinparam maxMessageSize 150
+
+legend bottom right
+  Чёрные стрелки — штатный обмен и проверки
 endlegend
 
 participant "Связь" as COM #F8CECC
@@ -23,55 +24,121 @@ participant "Валидатор\nдетекции" as DV #FFF2CC
 participant "Самодиагностика" as DIAG #FFF2CC
 participant "Журнал\nсобытий" as LOG #D5E8D4
 
-note over COM, LOG
-  Каждое сообщение проходит через Монитор безопасности (МБ):
-  check_policies(sender, destination, operation) -> разрешить / запретить
-end note
+== 1–2. Телеметрия и проверка позиции ==
 
-== Шаги 1-2. Телеметрия и анализ позиционирования ==
-COM -> TF : 1. raw_telemetry (пакет телеметрии)
-TF -> TF : MAC/подпись, схема, диапазоны,\nanti-replay (counter/timestamp)
-TF -> PV : checked_telemetry
-GNSS -> PV : gnss_position
-INS -> PV : ins_position
-PV -> PV : кросс-проверка GNSS / ИНС / телеметрии
-PV -> CSU : verified_position + anomaly_flag=false
-PV -> DV : verified_position (для проверки правдоподобия)
+activate COM
+COM -> TF : 1. Получить телеметрию
+deactivate COM
+activate TF
+TF -> TF : 2. Проверить подпись, формат\nи отсутствие повтора
+TF -> PV : 3. Передать проверенные данные
+activate PV
+deactivate TF
 
-== Шаг 3. Решение №1 ==
-CSU -> NAV : verified_position
-NAV -> CSU : azimuth, distance, target_reached
-CSU -> CSU : 3. позиция в авторизованной зоне?\nanomaly_flag = false?
-alt решение: продолжать
-  CSU -> LOG : append(event: "position_ok")
-else решение: посадка
-  CSU -> NAV : command(land)
-  CSU -> LOG : append(event: "landing, reason=position")
-  CSU --> CSU : выход из цикла
+activate GNSS
+GNSS -> PV : 4. Передать координаты GNSS
+deactivate GNSS
+activate INS
+INS -> PV : 5. Передать данные ИНС
+deactivate INS
+
+PV -> PV : 6. Сопоставить GNSS, ИНС\nи телеметрию
+PV -> CSU : 7. Передать позицию\n(аномалий нет)
+activate CSU
+PV -> DV : 8. Передать координаты\nдля привязки дефектов
+activate DV
+deactivate PV
+
+== 3. Проверка маршрута ==
+
+CSU -> NAV : 9. Запросить параметры маршрута
+activate NAV
+NAV -> NAV : 10. Рассчитать азимут\nи расстояние
+NAV -> CSU : 11. Вернуть параметры маршрута
+deactivate NAV
+CSU -> CSU : 12. Проверить зону\nи наличие аномалий
+
+alt Полёт можно продолжать
+  CSU -> LOG : 13. Записать: позиция в норме
+  activate LOG
+  LOG -> LOG : Сохранить запись
+  deactivate LOG
+else Нужна аварийная посадка
+  CSU -> NAV : 13а. Начать посадку
+  activate NAV
+  NAV -> NAV : Выполнить посадку
+  deactivate NAV
+  CSU -> LOG : 13б. Записать: сбой позиции
+  activate LOG
+  LOG -> LOG : Сохранить запись
+  deactivate LOG
+  break Завершить полётное задание
+    note over CSU,NAV
+      После команды посадки
+      остальные этапы цикла не выполняются.
+    end note
+  end
 end
+deactivate CSU
 
-== Шаг 4. Обработка изображения ==
-CAM -> DET : image
-DET -> DV : detection_result
-DV -> DV : схема, enum типа дефекта, координаты в коридоре,\nconfidence, частота, подтверждение по N кадрам
-DV -> CSU : checked_defect_record
-CSU -> LOG : append(defect_record)
+== 4. Обработка изображения ==
 
-== Шаги 5-6. Самодиагностика и решение №2 ==
+activate CAM
+CAM -> DET : 14. Передать снимок дороги
+deactivate CAM
+activate DET
+DET -> DET : 15. Найти дефекты на снимке
+DET -> DV : 16. Передать найденные дефекты
+deactivate DET
+DV -> DV : 17. Проверить тип и координаты\nдефекта, подтвердить по кадрам
+DV -> CSU : 18. Передать проверенный результат
+deactivate DV
+activate CSU
+CSU -> LOG : 19. Сохранить сведения о дефекте
+activate LOG
+LOG -> LOG : Добавить запись в журнал
+deactivate LOG
+deactivate CSU
+
+== 5–6. Самодиагностика и решение ==
+
 note over DIAG
-  Коды состояния всех сущностей
-  приходят через МБ (heartbeat + status_code)
+  Подсистемы передают heartbeat
+  и код своего состояния.
 end note
-DIAG -> DIAG : whitelist кодов, таймауты heartbeat
-DIAG -> CSU : health_decision
-CSU -> CSU : 6. продолжать задание?
-alt решение: продолжать
-  CSU -> LOG : append(event: "health_ok")
-else решение: посадка
-  CSU -> NAV : command(land)
-  CSU -> LOG : append(event: "landing, reason=health")
-end
+activate DIAG
+DIAG -> DIAG : 20. Проверить статусы\nи время ответа подсистем
+DIAG -> CSU : 21. Передать итоговый статус
+deactivate DIAG
+activate CSU
+CSU -> CSU : 22. Все системы исправны?
 
-== Шаг 7 ==
-CSU -> CSU : возврат к шагу 1
+alt Полёт можно продолжать
+  CSU -> LOG : 23. Записать: системы исправны
+  activate LOG
+  LOG -> LOG : Сохранить запись
+  deactivate LOG
+else Обнаружен отказ
+  CSU -> NAV : 23а. Начать посадку
+  activate NAV
+  NAV -> NAV : Выполнить посадку
+  deactivate NAV
+  CSU -> LOG : 23б. Записать: отказ системы
+  activate LOG
+  LOG -> LOG : Сохранить запись
+  deactivate LOG
+  break Завершить полётное задание
+    note over CSU,NAV
+      После команды посадки
+      цикл завершается.
+    end note
+  end
+end
+deactivate CSU
+
+== 7. Следующий цикл ==
+
+activate CSU
+CSU -> CSU : 24. Начать следующий цикл
+deactivate CSU
 @enduml
