@@ -403,6 +403,7 @@ class PositionVerifier(BaseEntity):
     def __init__(self, **kwargs):
         super().__init__("PositionVerifier", **kwargs)
         self.pending: dict[int, dict[str, Any]] = {}
+        self.pending_lock = threading.Lock()
         self.last_valid_position = {"lat": 0.0, "lon": 0.0}
         self.input_timeout_seconds = 2.5
 
@@ -415,19 +416,30 @@ class PositionVerifier(BaseEntity):
             self.report_status("DEGRADED", "Входные данные не содержат номер цикла")
             return
 
-        entry = self.pending.setdefault(
-            seq,
-            {"created_at": time.monotonic()},
-        )
-        entry[operation] = data
+        completed_entry = None
+        expired_entries = []
+        with self.pending_lock:
+            entry = self.pending.setdefault(
+                seq,
+                {"created_at": time.monotonic()},
+            )
+            entry[operation] = data
 
-        if self.REQUIRED_INPUTS.issubset(entry):
-            self._verify_and_forward(seq, entry)
-            self.pending.pop(seq, None)
+            if self.REQUIRED_INPUTS.issubset(entry):
+                completed_entry = self.pending.pop(seq)
 
-        for old_seq in list(self.pending):
-            if old_seq < seq - 32:
-                self._fail_incomplete(old_seq, self.pending.pop(old_seq))
+            # Ограничиваем число незавершённых циклов.
+            for old_seq in list(self.pending):
+                if old_seq < seq - 32:
+                    expired_entries.append(
+                        (old_seq, self.pending.pop(old_seq))
+                    )
+
+        if completed_entry is not None:
+            self._verify_and_forward(seq, completed_entry)
+
+        for old_seq, old_entry in expired_entries:
+            self._fail_incomplete(old_seq, old_entry)
 
     def _verify_and_forward(self, seq: int, entry: dict[str, Any]):
         gnss = entry["gnss_position"]
@@ -503,12 +515,18 @@ class PositionVerifier(BaseEntity):
 
     def maintenance(self):
         now = time.monotonic()
-        expired = [
-            seq for seq, entry in self.pending.items()
-            if now - entry["created_at"] > self.input_timeout_seconds
-        ]
-        for seq in expired:
-            entry = self.pending.pop(seq)
+        with self.pending_lock:
+            expired = [
+                seq
+                for seq, entry in self.pending.items()
+                if now - entry["created_at"] > self.input_timeout_seconds
+            ]
+            expired_entries = [
+                (seq, self.pending.pop(seq))
+                for seq in expired
+            ]
+
+        for seq, entry in expired_entries:
             self._fail_incomplete(seq, entry)
 
 
@@ -526,7 +544,7 @@ class CameraModule(BaseEntity):
         return self.send(
             "DefectDetector",
             "image",
-            {"frame_id": frame_id, "candidate": candidate},
+            {"frame_id": frame_id, "seq": int(frame_id), "candidate": candidate},
         )
 
 
@@ -560,6 +578,7 @@ class DetectionValidator(BaseEntity):
         super().__init__("DetectionValidator", **kwargs)
         self.positions_by_seq: dict[int, dict[str, Any]] = {}
         self.pending_results: dict[int, list[tuple[float, dict[str, Any]]]] = defaultdict(list)
+        self.state_lock = threading.Lock()
         self.observed_frames: dict[str, set[int]] = defaultdict(set)
         self.confirmed_types: set[str] = set()
 
@@ -581,14 +600,14 @@ class DetectionValidator(BaseEntity):
                 self._reject("Проверенная позиция не содержит номер цикла")
                 return
 
-            self.positions_by_seq[seq] = data
-            waiting = self.pending_results.pop(seq, [])
+            with self.state_lock:
+                self.positions_by_seq[seq] = data
+                waiting = self.pending_results.pop(seq, [])
+                for old_seq in sorted(self.positions_by_seq)[:-64]:
+                    self.positions_by_seq.pop(old_seq, None)
+
             for _, result in waiting:
                 self._validate_result(result, data)
-
-            # Не храним неограниченную историю координат.
-            for old_seq in sorted(self.positions_by_seq)[:-64]:
-                self.positions_by_seq.pop(old_seq, None)
             return
 
         if operation != "detection_result":
@@ -600,10 +619,11 @@ class DetectionValidator(BaseEntity):
             self._reject("Результат детекции не содержит номер цикла")
             return
 
-        position = self.positions_by_seq.get(seq)
-        if position is None:
-            self.pending_results[seq].append((time.monotonic(), dict(data)))
-            return
+        with self.state_lock:
+            position = self.positions_by_seq.get(seq)
+            if position is None:
+                self.pending_results[seq].append((time.monotonic(), dict(data)))
+                return
 
         self._validate_result(data, position)
 
@@ -617,7 +637,7 @@ class DetectionValidator(BaseEntity):
         frame_id = data.get("frame_id")
         image_coordinates = data.get("image_coordinates")
 
-        if defect_type not in self.ALLOWED_TYPES:
+        if not isinstance(defect_type, str) or defect_type not in self.ALLOWED_TYPES:
             self._reject(f"Недопустимый тип дефекта: {defect_type}")
             return
 
@@ -630,7 +650,10 @@ class DetectionValidator(BaseEntity):
             self._reject("Не заполнены confidence, frame_id или координаты кадра")
             return
 
-        if not math.isfinite(confidence) or not 0.75 <= confidence <= 1.0:
+        if (
+            not math.isfinite(confidence)
+            or not 0.75 <= confidence <= 1.0
+        ):
             self._reject(f"Недопустимая достоверность результата: {confidence}")
             return
 
@@ -644,7 +667,9 @@ class DetectionValidator(BaseEntity):
             return
 
         if position.get("anomaly_flag"):
-            self._reject("Позиция цикла недостоверна — дефект нельзя привязать к маршруту")
+            self._reject(
+                "Позиция цикла недостоверна — дефект нельзя привязать к маршруту"
+            )
             return
 
         if frame_id in self.observed_frames[defect_type]:
@@ -677,23 +702,26 @@ class DetectionValidator(BaseEntity):
     def maintenance(self):
         now = time.monotonic()
         expired = []
-        for seq, results in self.pending_results.items():
-            kept = []
-            for created_at, result in results:
-                if now - created_at > self.PENDING_TIMEOUT_SECONDS:
-                    expired.append((seq, result))
+        with self.state_lock:
+            for seq, results in list(self.pending_results.items()):
+                kept = []
+                for created_at, result in results:
+                    if now - created_at > self.PENDING_TIMEOUT_SECONDS:
+                        expired.append(seq)
+                    else:
+                        kept.append((created_at, result))
+                if kept:
+                    self.pending_results[seq] = kept
                 else:
-                    kept.append((created_at, result))
-            self.pending_results[seq] = kept
+                    self.pending_results.pop(seq, None)
 
-        for seq, _ in expired:
+            for old_seq in sorted(self.pending_results)[:-64]:
+                self.pending_results.pop(old_seq, None)
+
+        for seq in expired:
             self._reject(
                 f"Для результата детекции цикла {seq} не получена проверенная позиция"
             )
-
-        # Ограничиваем и очередь результатов, если входной поток содержит неверные seq.
-        for old_seq in sorted(self.pending_results)[:-64]:
-            self.pending_results.pop(old_seq, None)
 
 
 class SelfDiagnostics(BaseEntity):
@@ -808,6 +836,7 @@ class MotionControl(BaseEntity):
             + math.cos(lat1) * math.cos(lat2)
             * math.sin(delta_lon / 2) ** 2
         )
+        a = min(1.0, max(0.0, a))
         distance = 2 * earth_radius * math.atan2(
             math.sqrt(a),
             math.sqrt(max(0.0, 1.0 - a)),
