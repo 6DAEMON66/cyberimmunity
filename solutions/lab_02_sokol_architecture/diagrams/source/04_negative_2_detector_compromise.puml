@@ -5,6 +5,7 @@ skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
+skinparam ArrowColor #000000
 
 participant "Атакующий\n(вредоносное изображение)" as ATT #DDDDDD
 participant "Камера" as CAM #F8CECC
@@ -34,7 +35,6 @@ DV -> DV : проверка схемы, типа, координат,\nconfidenc
 
 alt Результат не прошёл проверку
   DV -> CSU : checked_defect_record(valid = false, reason = ...)
-  deactivate DV
   activate CSU
   CSU -> LOG : append("detector_misbehavior")
   activate LOG
@@ -43,7 +43,6 @@ alt Результат не прошёл проверку
   deactivate CSU
 else Результат выглядит правдоподобно
   DV -> CSU : checked_defect_record(valid = true,\nconfidence_level = ...)
-  deactivate DV
   activate CSU
   CSU -> LOG : append(defect_record, confidence_level)
   activate LOG
@@ -57,4 +56,5 @@ else Результат выглядит правдоподобно
     достоверности.
   end note
 end
+deactivate DV
 @enduml
