@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Кибериммунный магазин — заказ</title>
+  <style>
+    body{font-family:Arial,sans-serif;background:#f3f5f8;margin:0;color:#172033}.wrap{max-width:680px;margin:48px auto;padding:28px;background:#fff;border-radius:14px;box-shadow:0 8px 28px #17203312}h1{margin-top:0}label{display:block;margin:16px 0 6px;font-weight:600}input{box-sizing:border-box;width:100%;padding:11px;border:1px solid #ccd3df;border-radius:7px;font-size:15px}button{margin-top:20px;padding:12px 18px;background:#194b86;color:white;border:0;border-radius:7px;font-size:15px;cursor:pointer}button:hover{background:#123a6b}.muted{color:#5d6879;font-size:14px}#result{margin-top:18px;white-space:pre-wrap}
+  </style>
+</head>
+<body><main class="wrap">
+  <h1>Оформление заказа</h1>
+  <p class="muted">Заполните данные. Перед сохранением сервер проверит структуру заказа и зашифрует поля.</p>
+  <form id="orderForm">
+    <label for="name">Имя</label><input id="name" maxlength="100" required>
+    <label for="phone">Телефон</label><input id="phone" placeholder="+79991234567" required>
+    <label for="address">Адрес доставки</label><input id="address" maxlength="200" required>
+    <label for="items">Номера товаров</label><input id="items" placeholder="1, 2, 3" required>
+    <button type="submit">Отправить заказ</button>
+  </form>
+  <div id="result" role="status"></div>
+  <p class="muted"><a href="/admin-panel/">Вход в административную панель</a></p>
+</main>
+<script>
+const form = document.getElementById('orderForm');
+const result = document.getElementById('result');
+form.addEventListener('submit', async (event) => {
+  event.preventDefault(); result.textContent = 'Отправка...';
+  const rawItems = document.getElementById('items').value.split(',').map(x => x.trim());
+  const payload = {
+    name: document.getElementById('name').value.trim(),
+    phone: document.getElementById('phone').value.trim(),
+    address: document.getElementById('address').value.trim(),
+    items: rawItems.map(Number)
+  };
+  if (rawItems.some(x => !/^\d+$/.test(x))) { result.textContent = 'Номера товаров должны быть целыми положительными числами.'; return; }
+  try {
+    const response = await fetch('/api/order', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+    const data = await response.json();
+    if (!response.ok) throw new Error(JSON.stringify(data));
+    result.textContent = `Заказ №${data.id} успешно сохранён.`; form.reset();
+  } catch (error) { result.textContent = `Ошибка: ${error.message}`; }
+});
+</script></body></html>

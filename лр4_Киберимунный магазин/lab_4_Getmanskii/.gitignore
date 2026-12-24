@@ -1,0 +1,12 @@
+# Локальные файлы и окружение Python
+venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Локальная база, ключи, журналы и резервные копии
+django-test/db.sqlite3
+django-test/logs/
+django-test/backups/
+django-test/secure_state/
+.env

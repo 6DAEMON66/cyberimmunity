@@ -1,0 +1,107 @@
+@startuml
+skinparam defaultFontName Arial
+skinparam shadowing false
+autonumber
+
+actor "Покупатель" as Buyer
+actor "Администратор" as Admin
+participant "Браузер" as Browser
+participant "Django Views" as Views
+participant "Валидатор" as Validator
+participant "TokenAuthentication\n+ IsAdminUser" as Auth
+participant "ЦСУ" as CSU
+participant "Шлюз БД / ORM" as DB
+participant "Контроль целостности" as Integrity
+participant "Журнал" as Journal
+participant "Сервис бэкапа" as Backup
+participant "Модуль сборки" as Assembler
+
+== Функция 1. Создание заказа ==
+Buyer -> Browser : заполнить форму
+Browser -> Views : POST /api/order
+Views -> Validator : проверить структуру полей
+alt данные некорректны
+  Validator --> Views : ошибки полей
+  Views -> CSU : записать отказ валидации
+  CSU -> Journal : зашифровать и добавить событие
+  Views --> Browser : HTTP 400
+else данные корректны
+  Validator --> Views : validated_data
+  Views -> CSU : create_order(data)
+  CSU -> DB : получить снимок заказов
+  DB --> CSU : расшифрованные строки
+  CSU -> Integrity : сверить SHA-256 + HMAC
+  Integrity --> CSU : целостность подтверждена
+  CSU -> DB : сохранить зашифрованные поля через ORM
+  DB --> CSU : id заказа
+  CSU -> DB : получить новый снимок
+  DB --> CSU : новый снимок
+  CSU -> Integrity : обновить эталон SHA-256 + HMAC
+  CSU -> Journal : ORDER_CREATED (без персональных данных)
+  Views --> Browser : HTTP 201 + номер заказа
+end
+
+== Функция 3. Администратор и двухэтапная чексумма ==
+Admin -> Browser : ввести логин и пароль
+Browser -> Views : POST /api/token
+Views --> Browser : токен
+Admin -> Browser : запросить заказы
+Browser -> Views : GET /api/admin/orders + Token
+Views -> Auth : проверить токен и is_staff
+Auth --> Views : доступ разрешён
+Views -> CSU : get_orders_checksum()
+CSU -> DB : получить снимок
+DB --> CSU : данные заказов
+CSU -> Integrity : проверить HMAC эталона
+Integrity --> CSU : целостность подтверждена
+CSU --> Views : SHA-256 снимка
+Views -> Assembler : сформировать ответ только с checksum
+Assembler --> Views : {checksum}
+Views --> Browser : этап 1 — checksum
+Browser -> Views : GET /api/admin/orders?checksum=... + Token
+Views -> Auth : повторно проверить права
+Auth --> Views : доступ разрешён
+Views -> CSU : get_orders_for_checksum(checksum)
+CSU -> DB : получить снимок повторно
+DB --> CSU : данные заказов
+CSU -> Integrity : проверить HMAC эталона
+Integrity --> CSU : целостность подтверждена
+CSU --> Views : заказы + серверный SHA-256
+Views -> Assembler : сформировать ответ с заказами и checksum
+Assembler --> Views : {orders, checksum}
+Views --> Browser : этап 2 — данные
+Browser -> Browser : самостоятельно пересчитать SHA-256
+Browser --> Admin : показать заказы только при совпадении
+
+== Функция 2. Резервное копирование ==
+Admin -> Browser : запустить резервное копирование
+Browser -> Views : POST /api/admin/backup + Token
+Views -> Auth : проверить права
+Auth --> Views : доступ разрешён
+Views -> CSU : create_backup()
+CSU -> Backup : создать копию
+Backup -> DB : SQLite Backup API через шлюз
+DB --> Backup : согласованная копия
+Backup --> CSU : имя файла + SHA-256
+CSU -> Journal : DATABASE_BACKUP_CREATED
+Views --> Browser : результат резервного копирования
+
+== Функция 4. Журнал ==
+Admin -> Browser : запросить журнал
+Browser -> Views : GET /api/admin/logs + Token
+Views -> Auth : проверить права
+Auth --> Views : доступ разрешён
+Views -> CSU : get_journal()
+CSU -> Journal : записать JOURNAL_READ и расшифровать журнал
+Journal --> CSU : события
+CSU --> Views : события
+Views -> Assembler : сформировать ответ
+Assembler --> Views : список событий
+Views --> Browser : HTTP 200 + журнал
+
+note over CSU,Journal
+  Views, Validator, Browser и Assembler
+  не обращаются к БД и файлу журнала напрямую.
+  Прикладные операции с ними координирует ЦСУ.
+end note
+@enduml

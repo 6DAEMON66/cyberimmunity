@@ -1,0 +1,98 @@
+2026-12-09 11:17:11,477 | INFO    | [ServiceA] подписался на топик [network]
+2026-12-09 11:17:11,478 | INFO    | ServiceA подключен к Mosquitto с кодом [Success]
+2026-12-09 11:17:11,479 | INFO    | [ServiceB] подписался на топик [network]
+2026-12-09 11:17:11,480 | INFO    | ServiceB подключен к Mosquitto с кодом [Success]
+2026-12-09 11:17:11,480 | INFO    | [ServiceC] подписался на топик [network]
+2026-12-09 11:17:11,481 | INFO    | ServiceC подключен к Mosquitto с кодом [Success]
+2026-12-09 11:17:13,482 | INFO    | Система запущена. Для остановки нажмите Ctrl+C
+2026-12-09 11:17:13,482 | INFO    | --- итерация 1, режим работы 0 ---
+2026-12-09 11:17:13,482 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#1)', 'timestamp': 1796804233.4826083, 'operation': 'string_message'}]
+2026-12-09 11:17:13,482 | INFO    | [ServiceA] отправил [string_message] для [ServiceB] в [network]: [Привет от ServiceA (#1)]
+2026-12-09 11:17:13,483 | INFO    | [ServiceB] получил сообщение от [ServiceA] через топик [network]: [Привет от ServiceA (#1)]
+2026-12-09 11:17:14,483 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#1)', 'timestamp': 1796804234.4832149, 'operation': 'string_message'}]
+2026-12-09 11:17:14,483 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#1)]
+2026-12-09 11:17:14,483 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#1)]
+2026-12-09 11:17:18,484 | INFO    | --- итерация 2, режим работы 0 ---
+2026-12-09 11:17:18,484 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#2)', 'timestamp': 1796804238.4845724, 'operation': 'string_message'}]
+2026-12-09 11:17:18,484 | INFO    | [ServiceA] отправил [string_message] для [ServiceB] в [network]: [Привет от ServiceA (#2)]
+2026-12-09 11:17:18,485 | INFO    | [ServiceB] получил сообщение от [ServiceA] через топик [network]: [Привет от ServiceA (#2)]
+2026-12-09 11:17:19,486 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#2)', 'timestamp': 1796804239.4862163, 'operation': 'string_message'}]
+2026-12-09 11:17:19,486 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#2)]
+2026-12-09 11:17:19,486 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#2)]
+2026-12-09 11:17:23,487 | INFO    | --- итерация 3, режим работы 0 ---
+2026-12-09 11:17:23,487 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#3)', 'timestamp': 1796804243.487976, 'operation': 'string_message'}]
+2026-12-09 11:17:23,487 | INFO    | [ServiceA] отправил [string_message] для [ServiceB] в [network]: [Привет от ServiceA (#3)]
+2026-12-09 11:17:23,488 | INFO    | [ServiceB] получил сообщение от [ServiceA] через топик [network]: [Привет от ServiceA (#3)]
+2026-12-09 11:17:24,488 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#3)', 'timestamp': 1796804244.4889915, 'operation': 'string_message'}]
+2026-12-09 11:17:24,488 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#3)]
+2026-12-09 11:17:24,489 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#3)]
+2026-12-09 11:17:25,490 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceC', 'data': 1, 'timestamp': 1796804245.4900758, 'operation': 'change_mode'}]
+2026-12-09 11:17:25,490 | INFO    | [ServiceB] отправил [change_mode] для [ServiceC] в [network]: [1]
+2026-12-09 11:17:25,490 | INFO    | [ServiceC] по запросу [ServiceB] режим изменён: 0 -> 1
+2026-12-09 11:17:28,491 | INFO    | --- итерация 4, режим работы 1 ---
+2026-12-09 11:17:28,492 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#4)', 'timestamp': 1796804248.4923286, 'operation': 'string_message'}]
+2026-12-09 11:17:28,493 | WARNING | [ServiceA] НЕ смог отправить [string_message] для [ServiceB]: нарушение политики безопасности (режим 1)
+2026-12-09 11:17:29,493 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#4)', 'timestamp': 1796804249.493807, 'operation': 'string_message'}]
+2026-12-09 11:17:29,493 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#4)]
+2026-12-09 11:17:29,493 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#4)]
+2026-12-09 11:17:30,494 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceC', 'data': 'взлом', 'timestamp': 1796804250.494555, 'operation': 'string_message'}]
+2026-12-09 11:17:30,494 | WARNING | [ServiceA] НЕ смог отправить [string_message] для [ServiceC]: нарушение политики безопасности (режим 1)
+2026-12-09 11:17:33,495 | INFO    | --- итерация 5, режим работы 1 ---
+2026-12-09 11:17:33,495 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#5)', 'timestamp': 1796804253.4956498, 'operation': 'string_message'}]
+2026-12-09 11:17:33,495 | WARNING | [ServiceA] НЕ смог отправить [string_message] для [ServiceB]: нарушение политики безопасности (режим 1)
+2026-12-09 11:17:34,496 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#5)', 'timestamp': 1796804254.4964406, 'operation': 'string_message'}]
+2026-12-09 11:17:34,496 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#5)]
+2026-12-09 11:17:34,497 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#5)]
+2026-12-09 11:17:35,497 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceC', 'data': 2, 'timestamp': 1796804255.4976225, 'operation': 'change_mode'}]
+2026-12-09 11:17:35,497 | INFO    | [ServiceB] отправил [change_mode] для [ServiceC] в [network]: [2]
+2026-12-09 11:17:35,498 | INFO    | [ServiceC] по запросу [ServiceB] режим изменён: 1 -> 2
+2026-12-09 11:17:38,498 | INFO    | --- итерация 6, режим работы 2 ---
+2026-12-09 11:17:38,498 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#6)', 'timestamp': 1796804258.4982078, 'operation': 'string_message'}]
+2026-12-09 11:17:38,498 | WARNING | [ServiceA] НЕ смог отправить [string_message] для [ServiceB]: нарушение политики безопасности (режим 2)
+2026-12-09 11:17:39,499 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#6)', 'timestamp': 1796804259.4994495, 'operation': 'string_message'}]
+2026-12-09 11:17:39,499 | WARNING | [ServiceB] НЕ смог отправить [string_message] для [ServiceA]: нарушение политики безопасности (режим 2)
+2026-12-09 11:17:43,500 | INFO    | --- итерация 7, режим работы 2 ---
+2026-12-09 11:17:43,500 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#7)', 'timestamp': 1796804263.5002923, 'operation': 'string_message'}]
+2026-12-09 11:17:43,500 | WARNING | [ServiceA] НЕ смог отправить [string_message] для [ServiceB]: нарушение политики безопасности (режим 2)
+2026-12-09 11:17:44,501 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#7)', 'timestamp': 1796804264.5010839, 'operation': 'string_message'}]
+2026-12-09 11:17:44,501 | WARNING | [ServiceB] НЕ смог отправить [string_message] для [ServiceA]: нарушение политики безопасности (режим 2)
+2026-12-09 11:17:45,502 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceC', 'data': 0, 'timestamp': 1796804265.5029044, 'operation': 'change_mode'}]
+2026-12-09 11:17:45,502 | INFO    | [ServiceB] отправил [change_mode] для [ServiceC] в [network]: [0]
+2026-12-09 11:17:45,503 | INFO    | [ServiceC] по запросу [ServiceB] режим изменён: 2 -> 0
+2026-12-09 11:17:48,504 | INFO    | --- итерация 8, режим работы 0 ---
+2026-12-09 11:17:48,504 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#8)', 'timestamp': 1796804268.5043125, 'operation': 'string_message'}]
+2026-12-09 11:17:48,505 | INFO    | [ServiceA] отправил [string_message] для [ServiceB] в [network]: [Привет от ServiceA (#8)]
+2026-12-09 11:17:48,506 | INFO    | [ServiceB] получил сообщение от [ServiceA] через топик [network]: [Привет от ServiceA (#8)]
+2026-12-09 11:17:49,506 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#8)', 'timestamp': 1796804269.506663, 'operation': 'string_message'}]
+2026-12-09 11:17:49,506 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#8)]
+2026-12-09 11:17:49,507 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#8)]
+2026-12-09 11:17:53,508 | INFO    | --- итерация 9, режим работы 0 ---
+2026-12-09 11:17:53,508 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#9)', 'timestamp': 1796804273.5080206, 'operation': 'string_message'}]
+2026-12-09 11:17:53,508 | INFO    | [ServiceA] отправил [string_message] для [ServiceB] в [network]: [Привет от ServiceA (#9)]
+2026-12-09 11:17:53,508 | INFO    | [ServiceB] получил сообщение от [ServiceA] через топик [network]: [Привет от ServiceA (#9)]
+2026-12-09 11:17:54,509 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#9)', 'timestamp': 1796804274.5096786, 'operation': 'string_message'}]
+2026-12-09 11:17:54,510 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#9)]
+2026-12-09 11:17:54,510 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#9)]
+2026-12-09 11:17:58,511 | INFO    | --- итерация 10, режим работы 0 ---
+2026-12-09 11:17:58,511 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#10)', 'timestamp': 1796804278.5112169, 'operation': 'string_message'}]
+2026-12-09 11:17:58,511 | INFO    | [ServiceA] отправил [string_message] для [ServiceB] в [network]: [Привет от ServiceA (#10)]
+2026-12-09 11:17:58,511 | INFO    | [ServiceB] получил сообщение от [ServiceA] через топик [network]: [Привет от ServiceA (#10)]
+2026-12-09 11:17:59,512 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#10)', 'timestamp': 1796804279.5124485, 'operation': 'string_message'}]
+2026-12-09 11:17:59,512 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#10)]
+2026-12-09 11:17:59,513 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#10)]
+2026-12-09 11:18:03,515 | INFO    | --- итерация 11, режим работы 0 ---
+2026-12-09 11:18:03,515 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#11)', 'timestamp': 1796804283.5150516, 'operation': 'string_message'}]
+2026-12-09 11:18:03,515 | INFO    | [ServiceA] отправил [string_message] для [ServiceB] в [network]: [Привет от ServiceA (#11)]
+2026-12-09 11:18:03,515 | INFO    | [ServiceB] получил сообщение от [ServiceA] через топик [network]: [Привет от ServiceA (#11)]
+2026-12-09 11:18:04,515 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#11)', 'timestamp': 1796804284.5158973, 'operation': 'string_message'}]
+2026-12-09 11:18:04,515 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#11)]
+2026-12-09 11:18:04,515 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#11)]
+2026-12-09 11:18:08,517 | INFO    | --- итерация 12, режим работы 0 ---
+2026-12-09 11:18:08,517 | INFO    | [ServiceA] пытается отправить сообщение [{'sender': 'ServiceA', 'destination': 'ServiceB', 'data': 'Привет от ServiceA (#12)', 'timestamp': 1796804288.5170488, 'operation': 'string_message'}]
+2026-12-09 11:18:08,517 | INFO    | [ServiceA] отправил [string_message] для [ServiceB] в [network]: [Привет от ServiceA (#12)]
+2026-12-09 11:18:08,517 | INFO    | [ServiceB] получил сообщение от [ServiceA] через топик [network]: [Привет от ServiceA (#12)]
+2026-12-09 11:18:09,517 | INFO    | [ServiceB] пытается отправить сообщение [{'sender': 'ServiceB', 'destination': 'ServiceA', 'data': 'Ответ от ServiceB (#12)', 'timestamp': 1796804289.5179758, 'operation': 'string_message'}]
+2026-12-09 11:18:09,517 | INFO    | [ServiceB] отправил [string_message] для [ServiceA] в [network]: [Ответ от ServiceB (#12)]
+2026-12-09 11:18:09,517 | INFO    | [ServiceA] получил сообщение от [ServiceB] через топик [network]: [Ответ от ServiceB (#12)]
+2026-12-09 11:18:09,754 | WARNING | Получен сигнал Ctrl+C - остановка системы
+2026-12-09 11:18:11,530 | INFO    | Работа завершена

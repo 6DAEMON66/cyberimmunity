@@ -1,0 +1,38 @@
+@startuml
+title Негативный сценарий №3: атака через канал связи (replay / подмена телеметрии)
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+participant "Атакующий\n(радиоканал)" as ATT #DDDDDD
+participant "Связь" as COM #F8CECC
+participant "МБ" as MB #D5E8D4
+participant "Фильтр\nтелеметрии" as TF #FFF2CC
+participant "Верификатор\nпозиции" as PV #FFF2CC
+participant "Самодиагностика" as DIAG #FFF2CC
+participant "ЦСУ" as CSU #D5E8D4
+participant "Журнал\nсобытий" as LOG #D5E8D4
+
+ATT -> COM : поддельный / повторённый пакет\n(replay, неверный MAC, битая схема)
+COM -> COM : модуль связи скомпрометирован
+
+== Попытка 1: обойти фильтр ==
+COM -> MB : send(dst=CSU, op=telemetry/command)
+MB --> COM : DENY (Связь -> ЦСУ напрямую не разрешено)
+
+== Попытка 2: через фильтр ==
+COM -> MB : send(dst=TF, op=raw_telemetry)
+MB -> TF : ALLOW
+TF -> TF : MAC? схема? диапазоны? counter/timestamp?
+TF --> COM : отбросить пакет
+TF -> DIAG : status_code = BAD_PACKET
+loop пока пакеты невалидны или нет heartbeat (таймаут / N плохих пакетов)
+  TF -> DIAG : status_code = BAD_PACKET / NO_DATA
+end
+
+DIAG -> CSU : health_decision = LINK_DEGRADED
+CSU -> CSU : политика потери связи:\nпосле N циклов - безопасная посадка
+CSU -> LOG : append(event: "link_attack_or_loss")
+note over CSU, LOG
+  Итог: ложные данные в ЦСУ не попали.
+  Худший эффект - отказ в обслуживании (посадка).
+end note
+@enduml

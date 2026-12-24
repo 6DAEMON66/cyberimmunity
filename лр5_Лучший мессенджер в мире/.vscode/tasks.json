@@ -1,0 +1,75 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "1. Server",
+            "type": "shell",
+            "command": "chcp 65001 && python server.py",
+            "options": {
+                "cwd": "C:\\Users\\getma\\Desktop\\ВПК-4 Кибериммунитет\\лр5_Лучший мессенджер в мире\\lab_5",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": ["/c"]
+                }
+            },
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "dedicated",
+                "group": "messenger_lab5"
+            },
+            "isBackground": true
+        },
+        {
+            "label": "2. Client Alice",
+            "type": "shell",
+            "command": "chcp 65001 && timeout /t 1 /nobreak >nul && python client.py alice",
+            "options": {
+                "cwd": "C:\\Users\\getma\\Desktop\\ВПК-4 Кибериммунитет\\лр5_Лучший мессенджер в мире\\lab_5",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": ["/c"]
+                }
+            },
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "dedicated",
+                "group": "messenger_lab5"
+            }
+        },
+        {
+            "label": "3. Client Bob",
+            "type": "shell",
+            "command": "chcp 65001 && timeout /t 2 /nobreak >nul && python client.py bob",
+            "options": {
+                "cwd": "C:\\Users\\getma\\Desktop\\ВПК-4 Кибериммунитет\\лр5_Лучший мессенджер в мире\\lab_5",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": ["/c"]
+                }
+            },
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "dedicated",
+                "group": "messenger_lab5"
+            }
+        },
+        {
+            "label": "Запустить всю сессию (Server + Alice + Bob)",
+            "dependsOn": [
+                "1. Server",
+                "2. Client Alice",
+                "3. Client Bob"
+            ],
+            "runOptions": {
+                "runOn": "folderOpen"
+            },
+            "problemMatcher": []
+        }
+    ]
+}

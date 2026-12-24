@@ -1,0 +1,85 @@
+@startuml
+' Упрощённая общая архитектура ЛР 4
+' Ветки покупателя и администратора сходятся на серверных Views,
+' а затем проходят через разные проверки перед передачей в ЦСУ.
+top to bottom direction
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam defaultFontSize 13
+skinparam ArrowFontSize 11
+skinparam linetype ortho
+skinparam nodesep 35
+skinparam ranksep 45
+skinparam packageStyle rectangle
+
+actor "Покупатель" as Buyer
+actor "Администратор" as Admin
+
+package "Клиентская зона (недоверенная)" #FCE8E6 {
+  component "Форма заказа\norder_form.html" as OrderForm
+  component "Админ-панель\nadmin_panel.html" as AdminPanel
+}
+
+package "Серверная зона" #E8F0FE {
+  component "Django Views\nприём HTTP-запросов и API" as Views
+  component "Валидатор\nпроверка структуры заказа" as Validator
+  component "Аутентификация\nTokenAuthentication + IsAdminUser" as Auth
+  component "ЦСУ\nцентральный координатор" as CSU #D9EAD3
+  component "Сборка ответа API\nassembler.py" as Assembler
+
+  package "Сервисы, которыми управляет ЦСУ" #F3F6FC {
+    component "Шлюз БД / ORM\ndb_env.py\nшифрование полей" as DBGateway
+    component "Контроль целостности\nSHA-256 + HMAC" as Integrity
+    component "Резервное копирование\nbackup.py" as Backup
+    component "Журналирование\njournal.py / Fernet" as Journal
+  }
+  component "Менеджер ключей\nпеременные среды Windows" as KeyManager #FFF2CC
+}
+
+package "Хранение данных" #EAF5EF {
+  database "SQLite\nзаказы в зашифрованных полях" as DB
+  folder "Эталон целостности\nsecure_state/orders_integrity.json" as Baseline
+  folder "Резервные копии\n*.sqlite3 + *.sha256" as BackupFiles
+  folder "Журнал событий\nlogs/events.log (зашифрован)" as LogFile
+}
+
+Buyer --> OrderForm : Данные заказа
+OrderForm --> Views : POST /api/order
+Views --> Validator : Проверить поля
+Validator --> CSU : Корректный заказ
+
+Admin --> AdminPanel : Вход и команды
+AdminPanel --> Views : API-запрос + токен
+Views --> Auth : Проверить токен и права
+Auth --> CSU : Разрешённая команда
+
+CSU --> DBGateway : Читать / изменить заказы
+DBGateway --> DB : ORM-запросы
+CSU --> Integrity : Сверить / обновить эталон
+Integrity --> Baseline : SHA-256 + HMAC
+CSU --> Backup : Запустить резервирование
+Backup --> DB : SQLite Backup API через db_env.py
+Backup --> BackupFiles : Копия + SHA-256
+CSU --> Journal : Записать / прочитать события
+Journal --> LogFile : Зашифрованные записи
+Views --> Assembler : Сформировать ответ API
+
+KeyManager ..> DBGateway : CI_DATA_KEY
+KeyManager ..> Integrity : CI_INTEGRITY_KEY
+KeyManager ..> Journal : CI_LOG_KEY
+
+note bottom of CSU
+ЦСУ координирует прикладные операции и запускает нужные сервисы.
+Клиентский интерфейс и Views не обращаются к БД и файлам напрямую.
+Сервис Backup создаёт копию SQLite через SQLite Backup API в db_env.py.
+end note
+
+legend right
+  <back:#FCE8E6>   </back> Клиентская зона — недоверенная
+  <back:#E8F0FE>   </back> Серверная зона
+  <back:#D9EAD3>   </back> ЦСУ — центральный координатор
+  <back:#FFF2CC>   </back> Менеджер ключей
+  <back:#EAF5EF>   </back> Файлы и БД
+endlegend
+@enduml

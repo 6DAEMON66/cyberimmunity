@@ -1,0 +1,41 @@
+@startuml
+title Негативный сценарий №2: компрометация модуля детекции (цель безопасности №2)
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+participant "Атакующий\n(вредоносное изображение)" as ATT #DDDDDD
+participant "Камера" as CAM #F8CECC
+participant "Модуль\nдетекции" as DET #F8CECC
+participant "МБ" as MB #D5E8D4
+participant "Валидатор\nдетекции" as DV #FFF2CC
+participant "ЦСУ" as CSU #D5E8D4
+participant "Журнал\nсобытий" as LOG #D5E8D4
+
+ATT -> CAM : подготовленное изображение (эксплойт в ML-библиотеке)
+CAM -> DET : image
+DET -> DET : исполнение вредоносного кода\n(модуль под контролем атакующего)
+
+== Попытка 1: писать в журнал напрямую ==
+DET -> MB : send(dst=LOG, op=append)
+MB --> DET : DENY (журнал принимает записи только от ЦСУ)
+
+== Попытка 2: управлять ЦСУ ==
+DET -> MB : send(dst=CSU, op=command(land))
+MB --> DET : DENY (детекция -> ЦСУ напрямую не разрешено)
+
+== Попытка 3: ложный результат через легальный путь ==
+DET -> MB : send(dst=DV, op=detection_result, data=мусор/ложь)
+MB -> DV : ALLOW
+DV -> DV : проверка схемы, enum, координат,\nconfidence, частоты, N кадров подряд
+alt невалидная запись
+  DV --> DET : отбросить
+  DV -> CSU : event: detector_misbehavior
+  CSU -> LOG : append(event: "detector_misbehavior")
+else правдоподобная ложная запись
+  DV -> CSU : checked_defect_record (confidence_level=низкий)
+  CSU -> LOG : append(defect_record, достоверность помечена)
+  note right of LOG
+    Остаточный риск: правдоподобный обман
+    проходит; запись помечена уровнем достоверности
+  end note
+end
+@enduml

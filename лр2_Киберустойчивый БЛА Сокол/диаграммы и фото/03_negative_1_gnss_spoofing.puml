@@ -1,0 +1,41 @@
+@startuml
+title Негативный сценарий №1: спуфинг GNSS (цель безопасности №1)
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+participant "Атакующий\n(радиоканал GNSS)" as ATT #DDDDDD
+participant "GNSS" as GNSS #F8CECC
+participant "МБ" as MB #D5E8D4
+participant "Верификатор\nпозиции" as PV #FFF2CC
+participant "ИНС" as INS #D5E8D4
+participant "ЦСУ" as CSU #D5E8D4
+participant "Управление\nперемещением" as NAV #D5E8D4
+participant "Журнал\nсобытий" as LOG #D5E8D4
+
+ATT -> GNSS : ложный сигнал (уводит в сторону от зоны)
+GNSS -> GNSS : принимает ложную позицию
+
+== Попытка 1: прямое воздействие на навигацию ==
+GNSS -> MB : send(dst=NAV, op=position)
+MB --> GNSS : DENY (поток GNSS -> NAV не разрешён политикой)
+MB -> LOG : policy_violation (через ЦСУ)
+
+== Попытка 2: подсунуть позицию через разрешённый путь ==
+GNSS -> MB : send(dst=PV, op=gnss_position)
+MB -> PV : ALLOW (низкоцелостный -> повышающая целостность)
+INS -> MB : send(dst=PV, op=ins_position)
+MB -> PV : ALLOW
+PV -> PV : |GNSS - ИНС| > порога?
+note right of PV
+  Расхождение превышает порог
+  => GNSS помечается недостоверным
+end note
+PV -> MB : send(dst=CSU, op=verified_position, anomaly_flag=true, source=INS)
+MB -> CSU : ALLOW
+CSU -> CSU : anomaly_flag=true => продолжать нельзя
+CSU -> NAV : command(land)
+CSU -> LOG : append(event: "gnss_anomaly, landing")
+note over CSU, LOG
+  Итог: БЛА не вышел из авторизованной зоны.
+  Цена: потеря доступности (посадка), цель №1 сохранена.
+end note
+@enduml

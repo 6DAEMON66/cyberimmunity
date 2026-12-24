@@ -1,0 +1,77 @@
+@startuml
+title Штатный сценарий БЛА «Сокол» (один цикл полётного задания)
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam sequenceMessageAlign center
+skinparam ParticipantPadding 8
+legend right
+  <back:#F8CECC>  </back> низкоцелостная
+  <back:#FFF2CC>  </back> повышающая целостность
+  <back:#D5E8D4>  </back> высокоцелостная
+endlegend
+
+participant "Связь" as COM #F8CECC
+participant "Фильтр\nтелеметрии" as TF #FFF2CC
+participant "GNSS" as GNSS #F8CECC
+participant "ИНС" as INS #D5E8D4
+participant "Верификатор\nпозиции" as PV #FFF2CC
+participant "ЦСУ" as CSU #D5E8D4
+participant "Управление\nперемещением" as NAV #D5E8D4
+participant "Камера" as CAM #F8CECC
+participant "Модуль\nдетекции" as DET #F8CECC
+participant "Валидатор\nдетекции" as DV #FFF2CC
+participant "Самодиагностика" as DIAG #FFF2CC
+participant "Журнал\nсобытий" as LOG #D5E8D4
+
+note over COM, LOG
+  Каждое сообщение проходит через Монитор безопасности (МБ):
+  check_policies(sender, destination, operation) -> разрешить / запретить
+end note
+
+== Шаги 1-2. Телеметрия и анализ позиционирования ==
+COM -> TF : 1. raw_telemetry (пакет телеметрии)
+TF -> TF : MAC/подпись, схема, диапазоны,\nanti-replay (counter/timestamp)
+TF -> PV : checked_telemetry
+GNSS -> PV : gnss_position
+INS -> PV : ins_position
+PV -> PV : кросс-проверка GNSS / ИНС / телеметрии
+PV -> CSU : verified_position + anomaly_flag=false
+PV -> DV : verified_position (для проверки правдоподобия)
+
+== Шаг 3. Решение №1 ==
+CSU -> NAV : verified_position
+NAV -> CSU : azimuth, distance, target_reached
+CSU -> CSU : 3. позиция в авторизованной зоне?\nanomaly_flag = false?
+alt решение: продолжать
+  CSU -> LOG : append(event: "position_ok")
+else решение: посадка
+  CSU -> NAV : command(land)
+  CSU -> LOG : append(event: "landing, reason=position")
+  CSU --> CSU : выход из цикла
+end
+
+== Шаг 4. Обработка изображения ==
+CAM -> DET : image
+DET -> DV : detection_result
+DV -> DV : схема, enum типа дефекта, координаты в коридоре,\nconfidence, частота, подтверждение по N кадрам
+DV -> CSU : checked_defect_record
+CSU -> LOG : append(defect_record)
+
+== Шаги 5-6. Самодиагностика и решение №2 ==
+note over DIAG
+  Коды состояния всех сущностей
+  приходят через МБ (heartbeat + status_code)
+end note
+DIAG -> DIAG : whitelist кодов, таймауты heartbeat
+DIAG -> CSU : health_decision
+CSU -> CSU : 6. продолжать задание?
+alt решение: продолжать
+  CSU -> LOG : append(event: "health_ok")
+else решение: посадка
+  CSU -> NAV : command(land)
+  CSU -> LOG : append(event: "landing, reason=health")
+end
+
+== Шаг 7 ==
+CSU -> CSU : возврат к шагу 1
+@enduml

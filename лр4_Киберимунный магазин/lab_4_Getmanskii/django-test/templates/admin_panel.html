@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Административная панель</title>
+  <style>
+    body{font-family:Arial,sans-serif;background:#f3f5f8;margin:0;color:#172033}.wrap{max-width:1000px;margin:35px auto;padding:26px;background:#fff;border-radius:14px;box-shadow:0 8px 28px #17203312}h1{margin-top:0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}label{display:block;margin:10px 0 5px;font-weight:600}input{box-sizing:border-box;width:100%;padding:10px;border:1px solid #ccd3df;border-radius:7px}button{padding:9px 13px;border:0;border-radius:7px;background:#194b86;color:white;cursor:pointer;margin:8px 6px 8px 0}button.danger{background:#9d3030}button.secondary{background:#586579}.panel{padding:16px;background:#f7f8fa;border-radius:10px;margin:16px 0}#status,#orders,#logs{white-space:pre-wrap} .order{border:1px solid #dce1e8;border-radius:8px;padding:12px;margin:10px 0}.muted{color:#596579;font-size:14px}
+  </style>
+</head>
+<body><main class="wrap">
+  <h1>Административная панель</h1>
+  <p class="muted">Доступ разрешён только пользователю Django с правами администратора (is_staff). Токен передаётся в заголовке Authorization.</p>
+  <section class="panel">
+    <h2>Вход</h2><div class="grid">
+      <div><label for="username">Логин</label><input id="username" autocomplete="username"></div>
+      <div><label for="password">Пароль</label><input id="password" type="password" autocomplete="current-password"></div>
+    </div><button id="login">Получить токен</button><button id="logout" class="secondary">Выйти</button>
+  </section>
+  <section class="panel"><h2>Заказы</h2>
+    <button id="loadOrders">Получить заказы (2 этапа проверки)</button><button id="addOrder">Создать заказ</button><button id="backup">Создать резервную копию</button>
+    <div id="orders"></div>
+  </section>
+  <section class="panel"><h2>Журнал событий</h2><button id="loadLogs">Получить журнал</button><div id="logs"></div></section>
+  <div id="status" role="status"></div>
+  <p class="muted"><a href="/">Вернуться к оформлению заказа</a></p>
+</main>
+<script>
+const statusBox = document.getElementById('status');
+const ordersBox = document.getElementById('orders');
+const logsBox = document.getElementById('logs');
+const tokenKey = 'lab4_admin_token';
+function token(){ return localStorage.getItem(tokenKey); }
+function setStatus(value){ statusBox.textContent = value; }
+async function api(url, options={}){
+  const headers = {...(options.headers||{})};
+  if (token()) headers['Authorization'] = `Token ${token()}`;
+  const response = await fetch(url, {...options, headers});
+  if (response.status === 204) return null;
+  const data = await response.json().catch(()=>({detail:'Сервер вернул не JSON.'}));
+  if (!response.ok) throw new Error(data.detail || JSON.stringify(data));
+  return data;
+}
+function stable(value){
+  if (Array.isArray(value)) return value.map(stable);
+  if (value && typeof value === 'object'){
+    const result = {};
+    for (const key of Object.keys(value).sort()) result[key] = stable(value[key]);
+    return result;
+  }
+  return value;
+}
+async function sha256(value){
+  const bytes = new TextEncoder().encode(JSON.stringify(stable(value)));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest)).map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+document.getElementById('login').addEventListener('click', async ()=>{
+  try{
+    const response = await fetch('/api/token', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:document.getElementById('username').value,password:document.getElementById('password').value})});
+    const data = await response.json(); if(!response.ok) throw new Error(data.non_field_errors?.join(' ') || data.detail || 'Неверный логин или пароль.');
+    localStorage.setItem(tokenKey, data.token); setStatus('Токен получен. Административный доступ открыт.');
+  }catch(e){setStatus('Ошибка входа: '+e.message);}
+});
+document.getElementById('logout').addEventListener('click', ()=>{localStorage.removeItem(tokenKey);ordersBox.textContent='';logsBox.textContent='';setStatus('Вы вышли из панели.');});
+document.getElementById('addOrder').addEventListener('click', async ()=>{
+  const name=prompt('Имя покупателя:'); if(name===null)return;
+  const phone=prompt('Телефон:'); if(phone===null)return;
+  const address=prompt('Адрес доставки:'); if(address===null)return;
+  const itemsText=prompt('Номера товаров через запятую (например 1,2):'); if(itemsText===null)return;
+  const raw=itemsText.split(',').map(x=>x.trim());
+  if(raw.some(x=>!/^\d+$/.test(x))){setStatus('Номера товаров должны быть целыми числами.');return;}
+  try{
+    const result=await api('/api/admin/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,phone,address,items:raw.map(Number)})});
+    setStatus(`Администратор создал заказ №${result.id}. Обновите список.`);
+  }catch(e){setStatus('Ошибка создания заказа: '+e.message);}
+});
+document.getElementById('loadOrders').addEventListener('click', async ()=>{
+  try{
+    if(!token()) throw new Error('Сначала войдите в систему.');
+    // Этап 1: сервер возвращает SHA-256 текущего снимка после проверки серверного HMAC.
+    const first = await api('/api/admin/orders');
+    // Этап 2: клиент передаёт полученную чексумму, сервер сверяет её и только затем выдаёт данные.
+    const second = await api('/api/admin/orders?checksum='+encodeURIComponent(first.checksum));
+    const clientHash = await sha256(second.orders);
+    if(clientHash !== second.checksum) throw new Error('Клиентская проверка SHA-256 не пройдена. Данные не отображены.');
+    ordersBox.textContent='';
+    for(const order of second.orders){
+      const card=document.createElement('div'); card.className='order';
+      const info=document.createElement('div'); info.textContent=`№${order.id} | ${order.name} | ${order.phone} | ${order.address} | товары: ${order.items.join(', ')} | ${order.created_at}`; card.appendChild(info);
+      const edit=document.createElement('button'); edit.textContent='Изменить'; edit.addEventListener('click',()=>editOrder(order)); card.appendChild(edit);
+      const del=document.createElement('button'); del.textContent='Удалить'; del.className='danger'; del.addEventListener('click',()=>deleteOrder(order.id)); card.appendChild(del);
+      ordersBox.appendChild(card);
+    }
+    setStatus(`Проверка пройдена. Заказов: ${second.orders.length}. SHA-256 клиента совпадает с серверной.`);
+  }catch(e){setStatus('Ошибка получения заказов: '+e.message);}
+});
+async function editOrder(order){
+  const name=prompt('Имя:',order.name); if(name===null)return;
+  const phone=prompt('Телефон:',order.phone); if(phone===null)return;
+  const address=prompt('Адрес:',order.address); if(address===null)return;
+  const itemsText=prompt('Номера товаров через запятую:',order.items.join(',')); if(itemsText===null)return;
+  const items=itemsText.split(',').map(x=>Number(x.trim()));
+  try{await api('/api/admin/orders/'+order.id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,phone,address,items})});setStatus(`Заказ №${order.id} изменён. Обновите список.`);}
+  catch(e){setStatus('Ошибка изменения: '+e.message);}
+}
+async function deleteOrder(id){
+  if(!confirm(`Удалить заказ №${id}?`))return;
+  try{await api('/api/admin/orders/'+id,{method:'DELETE'});setStatus(`Заказ №${id} удалён. Обновите список.`);}
+  catch(e){setStatus('Ошибка удаления: '+e.message);}
+}
+document.getElementById('loadLogs').addEventListener('click',async()=>{
+  try{const data=await api('/api/admin/logs');logsBox.textContent=JSON.stringify(data.events,null,2);setStatus(`Получено событий: ${data.count}.`);}
+  catch(e){setStatus('Ошибка чтения журнала: '+e.message);}
+});
+document.getElementById('backup').addEventListener('click',async()=>{
+  try{const data=await api('/api/admin/backup',{method:'POST'});setStatus(`Резервная копия создана: ${data.file}\nSHA-256: ${data.sha256}`);}
+  catch(e){setStatus('Ошибка резервного копирования: '+e.message);}
+});
+</script></body></html>

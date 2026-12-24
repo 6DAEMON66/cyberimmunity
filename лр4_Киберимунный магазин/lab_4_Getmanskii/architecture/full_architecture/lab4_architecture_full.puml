@@ -1,0 +1,76 @@
+@startuml
+left to right direction
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam packageStyle rectangle
+
+actor "Покупатель" as Buyer
+actor "Администратор" as Admin
+
+package "Клиентская зона (недоверенная)" #FCE8E6 {
+  component "Форма заказа\n(order_form.html)" as OrderForm
+  component "Административная панель\n(admin_panel.html)" as AdminUI
+}
+
+package "Серверная зона" #E8F0FE {
+  component "Django URL / API Views\n(приём HTTP-запросов)" as Views
+  component "Валидатор\n(OrderSerializer)" as Validator
+  component "Проверка токена\n(TokenAuthentication + IsAdminUser)" as Auth
+  component "Модуль сборки ответов\n(assembler.py)" as Assembler
+  component "ЦСУ\n(единственный координатор)" as CSU #D9EAD3
+
+  package "Сервисы, вызываемые ЦСУ" #F3F6FC {
+    component "Шлюз БД / ORM\n(db_env.py)" as DBGateway
+    component "Контроль целостности\n(SHA-256 + HMAC)" as Integrity
+    component "Резервное копирование\n(SQLite Backup API)" as Backup
+    component "Журналирование\n(Fernet, отдельный ключ)" as Journal
+  }
+
+  database "SQLite\nзаказы в зашифрованных полях" as DB
+  folder "Файл эталона\nHMAC вне БД" as Baseline
+  folder "Каталог резервных копий" as BackupFiles
+  folder "Зашифрованный журнал" as LogFile
+  component "Менеджер ключей\n(key_manager.py + переменные ОС)" as KeyManager #FFF2CC
+}
+
+Buyer --> OrderForm : ввод данных
+OrderForm --> Views : POST /api/order
+Views --> Validator : проверка структуры
+Validator --> CSU : корректные данные
+
+Admin --> AdminUI
+AdminUI --> Views : API-запрос + Token
+Views --> Auth : проверка токена и is_staff
+Auth --> CSU : разрешённая команда
+CSU --> DBGateway : операции / снимок заказов
+DBGateway --> DB : ORM-запросы
+CSU --> Integrity : сверка / обновление эталона
+Integrity --> Baseline : чтение / запись HMAC
+CSU --> Backup : команда создать копию
+Backup --> DBGateway : SQLite Backup API через шлюз
+Backup --> BackupFiles : запись копии + SHA-256
+CSU --> Journal : запись / чтение событий
+Journal --> LogFile : зашифрованные записи
+CSU --> Views : результат операции
+Views --> Assembler : форматирование ответа
+Assembler --> Views : готовая структура ответа
+Views --> AdminUI : HTTP-ответ
+
+KeyManager ..> DBGateway : CI_DATA_KEY
+KeyManager ..> Journal : CI_LOG_KEY
+KeyManager ..> Integrity : CI_INTEGRITY_KEY
+
+note bottom of CSU
+  Только ЦСУ вызывает шлюз БД и модуль журнала.
+  Views, валидатор и административный интерфейс
+  не обращаются к ORM или файлам напрямую.
+end note
+
+legend right
+  <back:#FCE8E6>   </back> Недоверенная клиентская зона
+  <back:#E8F0FE>   </back> Серверная зона
+  <back:#D9EAD3>   </back> Центральный управляющий модуль
+  <back:#FFF2CC>   </back> Защищённое хранение ключей
+endlegend
+@enduml
