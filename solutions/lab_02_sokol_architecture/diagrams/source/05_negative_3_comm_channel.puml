@@ -5,6 +5,7 @@ skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
+skinparam ArrowColor #000000
 
 participant "Атакующий\n(радиоканал)" as ATT #DDDDDD
 participant "Связь" as COM #F8CECC
@@ -18,7 +19,6 @@ participant "Журнал\nсобытий" as LOG #D5E8D4
 ATT -> COM : поддельный / повторённый пакет\n(replay, неверный MAC, повреждённый формат)
 activate COM
 COM -> COM : получение пакета из радиоканала
-deactivate COM
 
 note over COM, CSU
   Прямой поток Связь → ЦСУ не предусмотрен.
@@ -27,6 +27,7 @@ note over COM, CSU
 end note
 
 COM -> TF : raw_telemetry
+deactivate COM
 activate TF
 TF -> TF : проверка MAC, схемы, диапазонов,\ncounter / timestamp
 
