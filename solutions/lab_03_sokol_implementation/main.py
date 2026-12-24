@@ -250,6 +250,7 @@ def main():
             "detection_result",
             {
                 "frame_id": 9999,
+                "seq": attack_seq,
                 "type": "FAKE_CLEAN_ROAD",
                 "confidence": 0.99,
                 "image_coordinates": {"x": 500, "y": 300},
