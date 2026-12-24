@@ -2,6 +2,8 @@
 title Негативный сценарий №3: атака через канал связи (replay / подмена телеметрии)
 skinparam shadowing false
 skinparam defaultFontName DejaVu Sans
+skinparam sequenceMessageAlign center
+
 participant "Атакующий\n(радиоканал)" as ATT #DDDDDD
 participant "Связь" as COM #F8CECC
 participant "МБ" as MB #D5E8D4
@@ -9,30 +11,50 @@ participant "Фильтр\nтелеметрии" as TF #FFF2CC
 participant "Верификатор\nпозиции" as PV #FFF2CC
 participant "Самодиагностика" as DIAG #FFF2CC
 participant "ЦСУ" as CSU #D5E8D4
+participant "Управление\nперемещением" as NAV #D5E8D4
 participant "Журнал\nсобытий" as LOG #D5E8D4
 
-ATT -> COM : поддельный / повторённый пакет\n(replay, неверный MAC, битая схема)
+ATT -> COM : поддельный / повторённый пакет\n(replay, неверный MAC, повреждённый формат)
 COM -> COM : модуль связи скомпрометирован
 
-== Попытка 1: обойти фильтр ==
-COM -> MB : send(dst=CSU, op=telemetry/command)
-MB --> COM : DENY (Связь -> ЦСУ напрямую не разрешено)
+== Попытка 1: обойти фильтр телеметрии ==
 
-== Попытка 2: через фильтр ==
+COM -> MB : send(dst=CSU, op=telemetry / command)
+MB --> COM : DENY (Связь -> ЦСУ напрямую не разрешено)
+MB -> DIAG : health_metrics(POLICY_VIOLATION)
+DIAG -> CSU : health_decision (зафиксировано нарушение политики)
+CSU -> LOG : append(event: "policy_violation")
+
+== Попытка 2: передать пакет через разрешённый фильтр ==
+
 COM -> MB : send(dst=TF, op=raw_telemetry)
 MB -> TF : ALLOW
-TF -> TF : MAC? схема? диапазоны? counter/timestamp?
-TF --> COM : отбросить пакет
-TF -> DIAG : status_code = BAD_PACKET
-loop пока пакеты невалидны или нет heartbeat (таймаут / N плохих пакетов)
-  TF -> DIAG : status_code = BAD_PACKET / NO_DATA
+TF -> TF : проверка MAC, схемы, диапазонов,\ncounter / timestamp
+
+alt Пакет не прошёл проверку
+  TF --> COM : пакет отклонён
+  TF -> MB : send(dst=DIAG, op=status_code, BAD_PACKET)
+  MB -> DIAG : ALLOW (разрешён диагностический статус)
+else Пакет прошёл проверку
+  TF -> MB : send(dst=PV, op=checked_telemetry)
+  MB -> PV : ALLOW
 end
 
+loop При повторяющихся ошибках или отсутствии heartbeat
+  TF -> MB : send(dst=DIAG, op=status_code, BAD_PACKET / NO_DATA)
+  MB -> DIAG : ALLOW
+end
+
+DIAG -> DIAG : проверка whitelist кодов\nи таймаутов heartbeat
 DIAG -> CSU : health_decision = LINK_DEGRADED
-CSU -> CSU : политика потери связи:\nпосле N циклов - безопасная посадка
+CSU -> CSU : политика потери связи:\nпосле N циклов — безопасная посадка
+CSU -> NAV : command(land)
 CSU -> LOG : append(event: "link_attack_or_loss")
+
 note over CSU, LOG
-  Итог: ложные данные в ЦСУ не попали.
-  Худший эффект - отказ в обслуживании (посадка).
+  Итог: ложные данные не поступили в ЦСУ.
+  При длительной потере достоверной телеметрии
+  система завершает полёт безопасной посадкой.
+  Остаточный эффект — отказ в обслуживании (DoS).
 end note
 @enduml
