@@ -15,7 +15,7 @@ ENTITY_INTEGRITY = {
     "EventLog": "HIGH",
 }
 
-# 12 явно заданных потоков из ЛР № 2.
+# 12 потоков передачи данных из ЛР № 2 и отдельное правило health_decision.
 ALLOWED_FLOWS = {
     ("Comm", "TelemetryFilter", "raw_telemetry"),
     ("TelemetryFilter", "PositionVerifier", "checked_telemetry"),
