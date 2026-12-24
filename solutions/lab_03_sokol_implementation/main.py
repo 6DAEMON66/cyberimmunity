@@ -282,6 +282,14 @@ def main():
         raise
     finally:
         logger.info("=== Остановка сущностей БЛА «Сокол» ===")
+
+        # Сначала останавливаем самодиагностику: отключение остальных
+        # клиентов является штатным завершением, а не отказом подсистем.
+        diagnostics = entities.get("diagnostics")
+        if diagnostics in started_entities:
+            diagnostics.stop()
+            started_entities.remove(diagnostics)
+
         for entity in reversed(started_entities):
             entity.stop()
 
