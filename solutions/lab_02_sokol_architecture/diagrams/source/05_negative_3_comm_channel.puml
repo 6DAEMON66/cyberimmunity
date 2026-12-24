@@ -35,36 +35,42 @@ alt Пакет не прошёл проверку
   TF -> DIAG : status_code = BAD_PACKET
   activate DIAG
   deactivate TF
+
+  loop Повторяющиеся ошибки или истечение таймаута heartbeat
+    DIAG -> DIAG : увеличить счётчик ошибок / зафиксировать NO_DATA
+  end
+
+  DIAG -> DIAG : проверка кодов по whitelist\nи контроль таймаутов
+  DIAG -> CSU : health_decision = LINK_DEGRADED
+  deactivate DIAG
+  activate CSU
+  CSU -> CSU : принять решение о безопасной посадке
+  CSU -> NAV : command(land)
+  activate NAV
+  NAV -> NAV : выполнение команды посадки
+  deactivate NAV
+  CSU -> LOG : append("link_attack_or_loss")
+  activate LOG
+  LOG -> LOG : сохранение события
+  deactivate LOG
+  deactivate CSU
 else Пакет прошёл проверку
   TF -> PV : checked_telemetry
   activate PV
   deactivate TF
+  PV -> PV : использовать проверенную телеметрию\nпри кросс-проверке позиции
+  deactivate PV
+  note over PV, CSU
+    Проверенный пакет передан дальше.
+    Сам по себе такой пакет не является
+    основанием для аварийной посадки.
+  end note
 end
-
-loop Повторяющиеся ошибки или отсутствие heartbeat
-  TF -> DIAG : status_code = BAD_PACKET / NO_DATA
-  activate DIAG
-end
-
-DIAG -> DIAG : проверка кодов по whitelist\nи контроль таймаутов
-DIAG -> CSU : health_decision = LINK_DEGRADED
-deactivate DIAG
-activate CSU
-CSU -> CSU : при длительной потере связи\nпринять решение о безопасной посадке
-CSU -> NAV : command(land)
-activate NAV
-NAV -> NAV : выполнение команды посадки
-deactivate NAV
-CSU -> LOG : append("link_attack_or_loss")
-activate LOG
-LOG -> LOG : сохранение события
-deactivate LOG
-deactivate CSU
 
 note over CSU, LOG
-  Недостоверные данные не поступили в ЦСУ.
-  При длительной потере достоверной телеметрии
+  При повторяющихся ошибках или длительной потере связи
   выполняется безопасная посадка.
+  Недостоверные данные не используются для управления.
   Остаточный эффект — отказ в обслуживании (DoS).
 end note
 @enduml
