@@ -35,7 +35,6 @@ alt Пакет не прошёл проверку
   TF -> TF : отклонение пакета
   TF -> DIAG : status_code = BAD_PACKET
   activate DIAG
-  deactivate TF
 
   loop Повторяющиеся ошибки или истечение таймаута heartbeat
     DIAG -> DIAG : увеличить счётчик ошибок / зафиксировать NO_DATA
@@ -67,6 +66,7 @@ else Пакет прошёл проверку
     основанием для аварийной посадки.
   end note
 end
+deactivate TF
 
 note over CSU, LOG
   При повторяющихся ошибках или длительной потере связи
