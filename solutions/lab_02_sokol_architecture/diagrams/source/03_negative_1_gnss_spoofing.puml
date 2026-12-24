@@ -50,7 +50,6 @@ alt Расхождение превышает допустимый порог
   activate LOG
   LOG -> LOG : сохранение события
   deactivate LOG
-  deactivate CSU
 else Расхождение не обнаружено
   PV -> CSU : verified_position\n(anomaly_flag = false)
   activate CSU
@@ -58,9 +57,9 @@ else Расхождение не обнаружено
   activate NAV
   NAV -> NAV : выполнение команды
   deactivate NAV
-  deactivate CSU
 end
 deactivate PV
+
 
 note over CSU, LOG
   Цель безопасности № 1 сохраняется:
