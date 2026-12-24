@@ -1,48 +1,68 @@
-# Уровни целостности 13 сущностей (из ЛР №2)
+"""Политика потоков данных БЛА «Сокол» по итоговой архитектуре ЛР № 2."""
+
 ENTITY_INTEGRITY = {
-    'Comm': 'LOW',                 # 1. Связь
-    'CSU': 'HIGH',                 # 2. ЦСУ
-    'MotionControl': 'HIGH',       # 3. Управление перемещением
-    'GNSS': 'LOW',                 # 4. GNSS
-    'INS': 'HIGH',                 # 5. ИНС
-    'SelfDiagnostics': 'UPGRADE',  # 6. Система самодиагностики
-    'DefectDetector': 'LOW',       # 7. Модуль детекции дефектов
-    'Camera': 'LOW',               # 8. Камера
-    'SecurityMonitor': 'HIGH',     # 9. Монитор безопасности
-    'TelemetryFilter': 'UPGRADE',  # 10. Фильтр телеметрии
-    'PositionVerifier': 'UPGRADE', # 11. Верификатор позиции
-    'DetectionValidator': 'UPGRADE',# 12. Валидатор детекции
-    'EventLog': 'HIGH',            # 13. Журнал событий
+    "Comm": "LOW",
+    "CSU": "HIGH",
+    "MotionControl": "HIGH",
+    "GNSS": "LOW",
+    "INS": "HIGH",
+    "SelfDiagnostics": "UPGRADE",
+    "DefectDetector": "LOW",
+    "Camera": "LOW",
+    "TelemetryFilter": "UPGRADE",
+    "PositionVerifier": "UPGRADE",
+    "DetectionValidator": "UPGRADE",
+    "EventLog": "HIGH",
 }
 
-# Белый список 14 разрешённых потоков (default deny)
+# 12 явно заданных потоков из ЛР № 2.
 ALLOWED_FLOWS = {
-    ('Comm', 'TelemetryFilter', 'raw_telemetry'),             # Поток 1
-    ('TelemetryFilter', 'PositionVerifier', 'verified_telem'),# Поток 2
-    ('GNSS', 'PositionVerifier', 'gnss_coords'),              # Поток 3
-    ('INS', 'PositionVerifier', 'ins_data'),                  # Поток 4
-    ('PositionVerifier', 'CSU', 'confirmed_position'),        # Поток 5
-    ('PositionVerifier', 'DetectionValidator', 'confirmed_pos'),# Поток 6
-    ('CSU', 'MotionControl', 'nav_command'),                  # Поток 7
-    ('MotionControl', 'CSU', 'nav_status'),                   # Поток 8
-    ('Camera', 'DefectDetector', 'road_image'),               # Поток 9
-    ('DefectDetector', 'DetectionValidator', 'raw_defect'),   # Поток 10
-    ('DetectionValidator', 'CSU', 'verified_defect'),         # Поток 11
-    ('CSU', 'EventLog', 'write_log'),                         # Поток 12
-    ('SecurityMonitor', 'SelfDiagnostics', 'health_metrics'), # Поток 13
-    ('SelfDiagnostics', 'CSU', 'system_health'),              # Поток 14
+    ("Comm", "TelemetryFilter", "raw_telemetry"),
+    ("TelemetryFilter", "PositionVerifier", "checked_telemetry"),
+    ("GNSS", "PositionVerifier", "gnss_position"),
+    ("INS", "PositionVerifier", "ins_position"),
+    ("PositionVerifier", "CSU", "verified_position"),
+    ("PositionVerifier", "DetectionValidator", "verified_position"),
+    ("CSU", "MotionControl", "nav_command"),
+    ("MotionControl", "CSU", "motion_status"),
+    ("Camera", "DefectDetector", "image"),
+    ("DefectDetector", "DetectionValidator", "detection_result"),
+    ("DetectionValidator", "CSU", "checked_defect_record"),
+    ("CSU", "EventLog", "append"),
 }
+
+HEALTH_STATUS_CODES = frozenset({
+    "OK",
+    "DEGRADED",
+    "POLICY_VIOLATION",
+    "FAULT",
+})
+
+HEARTBEAT_OPERATION = "heartbeat"
 
 
 def check_security_policy(sender: str, destination: str, operation: str) -> tuple[bool, str]:
+    """Проверить поток по принципу Default Deny."""
     if sender not in ENTITY_INTEGRITY or destination not in ENTITY_INTEGRITY:
         return False, f"Неизвестный участник обмена: {sender} -> {destination}"
 
-    # Запрет прямого потока Н -> В
-    if ENTITY_INTEGRITY[sender] == 'LOW' and ENTITY_INTEGRITY[destination] == 'HIGH':
-        return False, f"Нарушение правила целостности: прямой поток LOW ({sender}) -> HIGH ({destination}) запрещён"
+    if (
+        ENTITY_INTEGRITY[sender] == "LOW"
+        and ENTITY_INTEGRITY[destination] == "HIGH"
+    ):
+        return False, (
+            f"Прямой поток низкой целостности запрещён: "
+            f"{sender} -> {destination}"
+        )
+
+    # Поток № 13: любая сущность может сообщить свой heartbeat.
+    if destination == "SelfDiagnostics" and operation == HEARTBEAT_OPERATION:
+        return True, "ALLOW: heartbeat"
 
     if (sender, destination, operation) in ALLOWED_FLOWS:
         return True, "ALLOW"
 
-    return False, f"Default Deny: поток ({sender} -> {destination}, op={operation}) отсутствует в белом списке"
+    return False, (
+        f"Default Deny: поток ({sender} -> {destination}, "
+        f"operation={operation}) отсутствует в белом списке"
+    )

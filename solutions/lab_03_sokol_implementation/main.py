@@ -1,130 +1,289 @@
+"""Запуск учебной модели кибериммунного БЛА «Сокол»."""
+
 import time
+
 import pandas as pd
 
 from logger_setup import get_sokol_logger
 from sokol_entities import (
-    SecurityMonitor,
-    CommModule,
-    TelemetryFilter,
-    GNSSModule,
-    INSModule,
-    PositionVerifier,
+    CSU,
     CameraModule,
+    CommModule,
     DefectDetector,
     DetectionValidator,
-    SelfDiagnostics,
-    MotionControl,
     EventLog,
-    CSU,
+    GNSSModule,
+    INSModule,
+    MotionControl,
+    PositionVerifier,
+    SelfDiagnostics,
+    TelemetryFilter,
     sign_payload,
 )
 
 
+SIMULATION_INTERVAL_SECONDS = 0.15
+TELEMETRY_START_ROW = 65
+TELEMETRY_END_ROW = 95
+
+
+def _row_value(row, column: str, default: float = 0.0) -> float:
+    value = row.get(column, default)
+    if pd.isna(value):
+        return float(default)
+    return float(value)
+
+
+def _make_telemetry_packet(
+    seq: int,
+    lat: float,
+    lon: float,
+    vel: float,
+    alt: float,
+    eph: float,
+    satellites: int,
+    roll: float,
+    pitch: float,
+) -> dict:
+    packet = {
+        "seq": int(seq),
+        "lat": float(lat),
+        "lon": float(lon),
+        "vel": float(vel),
+        "alt": float(alt),
+        "eph": float(eph),
+        "satellites": int(satellites),
+        "roll": float(roll),
+        "pitch": float(pitch),
+    }
+    packet["mac"] = sign_payload(packet)
+    return packet
+
+
+def _create_entities(logger):
+    """Создать ровно 12 сущностей из архитектуры ЛР № 2."""
+    return {
+        "comm": CommModule(logger=logger),
+        "csu": CSU(logger=logger),
+        "motion": MotionControl(logger=logger),
+        "gnss": GNSSModule(logger=logger),
+        "ins": INSModule(logger=logger),
+        "diagnostics": SelfDiagnostics(logger=logger),
+        "detector": DefectDetector(logger=logger),
+        "camera": CameraModule(logger=logger),
+        "telemetry_filter": TelemetryFilter(logger=logger),
+        "position_verifier": PositionVerifier(logger=logger),
+        "detection_validator": DetectionValidator(logger=logger),
+        "event_log": EventLog(logger=logger),
+    }
+
+
+def _send_navigation_cycle(
+    entities,
+    seq: int,
+    gnss_lat: float,
+    gnss_lon: float,
+    ins_lat: float,
+    ins_lon: float,
+    vel: float,
+    alt: float,
+    eph: float,
+    satellites: int,
+    roll: float,
+    pitch: float,
+):
+    packet = _make_telemetry_packet(
+        seq, ins_lat, ins_lon, vel, alt, eph, satellites, roll, pitch
+    )
+    entities["comm"].receive_external_packet(packet)
+    entities["ins"].publish_inertial(
+        seq, ins_lat, ins_lon, vel, roll, pitch
+    )
+    entities["gnss"].publish_fix(
+        seq, gnss_lat, gnss_lon, eph, satellites
+    )
+    return packet
+
+
 def main():
     logger = get_sokol_logger()
-    logger.info("=== Инициализация кибериммунного БЛА «Сокол» (13 сущностей) ===")
+    entities = _create_entities(logger)
+    started_entities = []
 
-    # Создание всех 13 сущностей
-    monitor = SecurityMonitor(logger=logger)
-    event_log = EventLog(logger=logger)
-    csu = CSU()
-    motion = MotionControl()
-    ins = INSModule()
-    gnss = GNSSModule()
-    pos_verifier = PositionVerifier()
-    telem_filter = TelemetryFilter()
-    comm = CommModule()
-    camera = CameraModule()
-    detector = DefectDetector()
-    det_validator = DetectionValidator()
-    diagnostics = SelfDiagnostics()
+    try:
+        logger.info("=== Запуск БЛА «Сокол»: 12 сущностей ===")
 
-    entities = [
-        monitor,
-        event_log,
-        csu,
-        motion,
-        ins,
-        gnss,
-        pos_verifier,
-        telem_filter,
-        comm,
-        camera,
-        detector,
-        det_validator,
-        diagnostics,
-    ]
+        # Самодиагностика запускается первой, чтобы принимать heartbeat.
+        ordered_entities = [
+            entities["diagnostics"],
+            entities["event_log"],
+            entities["csu"],
+            entities["motion"],
+            entities["ins"],
+            entities["gnss"],
+            entities["position_verifier"],
+            entities["telemetry_filter"],
+            entities["comm"],
+            entities["camera"],
+            entities["detector"],
+            entities["detection_validator"],
+        ]
 
-    for entity in entities:
-        entity.start()
-    time.sleep(1.5)
+        for entity in ordered_entities:
+            entity.start()
+            started_entities.append(entity)
 
-    # Чтение реальной телеметрии из log.xlsx
-    df = pd.read_excel('./log.xlsx')
+        # Дать MQTT-клиентам подключиться и накопить первые heartbeat.
+        time.sleep(4.5)
 
-    # Участок с 65-й по 95-ю строку: переход от нормального полёта к реальной аномалии GNSS (lat=0, lon=0)
-    sample_df = df.iloc[65:95]
-    last_valid_lat = 47.3977508
-    last_valid_lon = 8.5456074
+        logger.info("=== ЭТАП 1: штатная обработка телеметрии ===")
+        df = pd.read_excel("./log.xlsx")
+        sample_df = df.iloc[TELEMETRY_START_ROW:TELEMETRY_END_ROW]
+        if sample_df.empty:
+            raise RuntimeError("В log.xlsx отсутствует выбранный участок телеметрии")
 
-    logger.info("=== ЭТАП 1: Штатный полёт и обработка реального лога (срабатывание скользящего окна) ===")
-    for idx, row in sample_df.iterrows():
-        lat = float(row['lat'])
-        lon = float(row['lon'])
-        vel = float(row['vel'])
-        alt = float(row['altitude_relative'])
-        eph = float(row['eph'])
-        sats = int(row['satellites_visible'])
+        last_valid_lat = 47.3977508
+        last_valid_lon = 8.5456074
+        last_packet = None
+        last_seq = int(sample_df.index[0]) - 1
 
-        # ИНС счисляет путь автономно, даже когда спутники пропали
-        if lat != 0.0 and lon != 0.0:
-            last_valid_lat, last_valid_lon = lat, lon
-        else:
-            last_valid_lat -= 0.00001  # Имитация счисления пути ИНС
+        for idx, row in sample_df.iterrows():
+            seq = int(idx)
+            gnss_lat = _row_value(row, "lat")
+            gnss_lon = _row_value(row, "lon")
+            vel = _row_value(row, "vel")
+            alt = _row_value(row, "altitude_relative")
+            eph = _row_value(row, "eph", 99.0)
+            satellites = int(_row_value(row, "satellites_visible"))
+            roll = _row_value(row, "roll")
+            pitch = _row_value(row, "pitch")
 
-        # 1. Телеметрия через Связь -> Фильтр
-        seq = int(idx)
-        core = f"{seq}:{last_valid_lat}:{last_valid_lon}:{vel}"
-        comm.receive_external_packet({
-            'seq': seq,
-            'lat': last_valid_lat,
-            'lon': last_valid_lon,
-            'vel': vel,
-            'alt': alt,
-            'mac': sign_payload(core),
-        })
+            # Упрощённая модель ИНС продолжает счисление пути при потере GNSS.
+            if gnss_lat != 0.0 and gnss_lon != 0.0:
+                last_valid_lat = gnss_lat
+                last_valid_lon = gnss_lon
+            else:
+                last_valid_lat -= 0.00001
 
-        # 2. Данные датчиков навигации -> Верификатор позиции
-        ins.publish_inertial(last_valid_lat, last_valid_lon, vel, float(row['roll']), float(row['pitch']))
-        gnss.publish_fix(lat, lon, eph, sats)
+            last_packet = _send_navigation_cycle(
+                entities,
+                seq,
+                gnss_lat,
+                gnss_lon,
+                last_valid_lat,
+                last_valid_lon,
+                vel,
+                alt,
+                eph,
+                satellites,
+                roll,
+                pitch,
+            )
+            last_seq = seq
 
-        # 3. Работа полезной нагрузки (камера -> детектор -> валидатор) на первых кадрах
-        if idx in (66, 67):
-            camera.capture_frame(idx, {'type': 'POTHOLE', 'confidence': 0.92})
+            # Два кадра нужны для демонстрации проверки повторяемости детекции.
+            if seq in (66, 67):
+                entities["camera"].capture_frame(
+                    seq,
+                    {
+                        "type": "POTHOLE",
+                        "confidence": 0.92,
+                        "image_coordinates": {
+                            "x": 410 + (seq - 66) * 4,
+                            "y": 285 + (seq - 66) * 3,
+                        },
+                    },
+                )
 
-        time.sleep(0.15)
-        if csu.landed:
-            break
+            time.sleep(SIMULATION_INTERVAL_SECONDS)
+            if entities["csu"].landed:
+                logger.warning("[ЦСУ] штатный цикл прекращён: начата безопасная посадка")
+                break
 
-    time.sleep(1.0)
-    logger.info("=== ЭТАП 2: Проверка негативных сценариев (блокировка Монитором безопасности) ===")
+        time.sleep(1.0)
 
-    # Негативный сценарий 1: GNSS пытается напрямую управлять движением (Н -> В)
-    gnss.send('MotionControl', 'nav_command', {'command': 'FLY_OUT_OF_ZONE'})
-    time.sleep(0.3)
+        logger.info("=== ЭТАП 2: НС-1 — подмена GNSS ===")
+        attack_seq = last_seq + 1
+        _send_navigation_cycle(
+            entities,
+            attack_seq,
+            last_valid_lat + 0.02,
+            last_valid_lon + 0.02,
+            last_valid_lat,
+            last_valid_lon,
+            1.2,
+            10.0,
+            0.8,
+            10,
+            0.0,
+            0.0,
+        )
+        # Попытка обойти верификатор и обратиться к управлению напрямую.
+        entities["gnss"].send(
+            "MotionControl",
+            "nav_command",
+            {
+                "command": "continue",
+                "lat": last_valid_lat + 0.02,
+                "lon": last_valid_lon + 0.02,
+            },
+        )
+        time.sleep(1.0)
 
-    # Негативный сценарий 2: скомпрометированный Модуль детекции пытается писать напрямую в Журнал (Н -> В)
-    detector.send('EventLog', 'write_log', {'level': 'INFO', 'text': 'FAKE_CLEAN_ROAD'})
-    time.sleep(0.3)
+        logger.info("=== ЭТАП 3: НС-2 — компрометация модуля детекции ===")
+        entities["detector"].send(
+            "EventLog",
+            "append",
+            {
+                "level": "INFO",
+                "text": "Поддельная запись от модуля детекции",
+            },
+        )
+        entities["detector"].send(
+            "CSU",
+            "checked_defect_record",
+            {"valid": True, "type": "FAKE_CLEAN_ROAD"},
+        )
+        # Разрешённый путь к валидатору используется для передачи поддельного результата.
+        entities["detector"].send(
+            "DetectionValidator",
+            "detection_result",
+            {
+                "frame_id": 9999,
+                "type": "FAKE_CLEAN_ROAD",
+                "confidence": 0.99,
+                "image_coordinates": {"x": 500, "y": 300},
+            },
+        )
+        time.sleep(1.0)
 
-    # Негативный сценарий 3: Связь пытается обойти Фильтр и отправить команду в ЦСУ (Н -> В)
-    comm.send('CSU', 'confirmed_position', {'lat': 0.0, 'lon': 0.0, 'anomaly_flag': False})
-    time.sleep(1.0)
+        logger.info("=== ЭТАП 4: НС-3 — обход фильтра и повтор телеметрии ===")
+        entities["comm"].send(
+            "CSU",
+            "verified_position",
+            {
+                "lat": 0.0,
+                "lon": 0.0,
+                "anomaly_flag": False,
+            },
+        )
+        # Повтор ранее принятого пакета должен быть отклонён по номеру seq.
+        if last_packet is not None:
+            entities["comm"].receive_external_packet(last_packet)
+        time.sleep(2.0)
 
-    logger.info("=== Остановка всех модулей БЛА «Сокол» ===")
-    for entity in entities:
-        entity.stop()
+        logger.info("=== Демонстрация завершена ===")
+
+    except KeyboardInterrupt:
+        logger.warning("Получен Ctrl+C: остановка БЛА")
+    except Exception:
+        logger.exception("Ошибка выполнения лабораторной модели")
+        raise
+    finally:
+        logger.info("=== Остановка сущностей БЛА «Сокол» ===")
+        for entity in reversed(started_entities):
+            entity.stop()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

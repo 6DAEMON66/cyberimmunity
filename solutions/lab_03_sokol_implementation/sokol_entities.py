@@ -1,399 +1,929 @@
-import time
-import hmac
+"""Программные сущности БЛА «Сокол» и их MQTT-взаимодействие."""
+
+from __future__ import annotations
+
 import hashlib
-import ujson as json
+import hmac
+import json
+import logging
+import math
+import threading
+import time
+from collections import defaultdict
+from typing import Any
+
 import paho.mqtt.client as mqtt
 
-from policies import check_security_policy, ENTITY_INTEGRITY
+from policies import ENTITY_INTEGRITY, HEALTH_STATUS_CODES, check_security_policy
 from sliding_window import SlidingWindowAnalyzer
 
-SECRET_KEY = b'sokol_telemetry_hmac_key_2026'
-MONITOR_INBOX = 'sokol/monitor/inbox'
+
+# Демонстрационный ключ. Для реальной системы нужен защищённый ключевой контур.
+SECRET_KEY = b"sokol_telemetry_hmac_key_2026"
+SIGNED_TELEMETRY_FIELDS = (
+    "seq", "lat", "lon", "vel", "alt", "eph",
+    "satellites", "roll", "pitch",
+)
+HEALTH_INTERVAL_SECONDS = 1.0
+MAINTENANCE_INTERVAL_SECONDS = 0.5
 
 
-def sign_payload(data_str: str) -> str:
-    return hmac.new(SECRET_KEY, data_str.encode('utf-8'), hashlib.sha256).hexdigest()
+def sign_payload(payload: dict[str, Any]) -> str:
+    """Создать HMAC-SHA256 для всех значимых полей телеметрического пакета."""
+    signed_part = {field: payload.get(field) for field in SIGNED_TELEMETRY_FIELDS}
+    canonical = json.dumps(
+        signed_part,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return hmac.new(
+        SECRET_KEY, canonical.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 class BaseEntity:
-    """Базовый класс сущности в шине Mosquitto."""
+    """Базовая MQTT-сущность с локальной проверкой политики Default Deny."""
 
-    def __init__(self, name: str, broker_host: str = 'localhost', broker_port: int = 1883):
+    def __init__(
+        self,
+        name: str,
+        broker_host: str = "localhost",
+        broker_port: int = 1883,
+        logger: logging.Logger | None = None,
+    ):
+        if name not in ENTITY_INTEGRITY:
+            raise ValueError(f"Неизвестная сущность: {name}")
+
         self.name = name
         self.integrity = ENTITY_INTEGRITY[name]
         self.broker_host = broker_host
         self.broker_port = broker_port
-        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"sokol_{name}")
+        self.logger = logger or logging.getLogger("SokolJournal")
+
+        self.client = mqtt.Client(
+            mqtt.CallbackAPIVersion.VERSION2,
+            client_id=f"sokol_{name}",
+        )
         self.client.on_connect = self._on_connect
+        self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
 
-    def _on_connect(self, client, userdata, flags, rc, properties=None):
-        if rc == 0:
-            client.subscribe(f"sokol/entity/{self.name}")
+        self._connected = threading.Event()
+        self._stop_event = threading.Event()
+        self._heartbeat_thread: threading.Thread | None = None
+        self._maintenance_thread: threading.Thread | None = None
+        self._status_code = "OK"
+        self._status_detail = ""
+
+    @property
+    def topic(self) -> str:
+        return f"sokol/entity/{self.name}"
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties=None):
+        code = getattr(reason_code, "value", reason_code)
+        if code == 0:
+            self._connected.set()
+            client.subscribe(self.topic)
+            self.logger.info("[%s] подключена к Mosquitto", self.name)
         else:
-            print(f"[{self.name}] Ошибка подключения к Mosquitto: {rc}")
+            self.logger.error(
+                "[%s] ошибка подключения к Mosquitto: %s",
+                self.name,
+                reason_code,
+            )
+
+    def _on_disconnect(
+        self, client, userdata, disconnect_flags, reason_code, properties=None
+    ):
+        self._connected.clear()
+        if not self._stop_event.is_set():
+            self.logger.warning(
+                "[%s] соединение с Mosquitto прервано: %s",
+                self.name,
+                reason_code,
+            )
 
     def _on_message(self, client, userdata, msg):
         try:
-            message = json.loads(msg.payload.decode('utf-8'))
+            message = json.loads(msg.payload.decode("utf-8"))
+            if not isinstance(message, dict):
+                raise ValueError("Сообщение должно быть JSON-объектом")
+
+            sender = message.get("sender")
+            destination = message.get("destination")
+            operation = message.get("operation")
+            data = message.get("data")
+
+            if destination != self.name:
+                self.report_status(
+                    "POLICY_VIOLATION",
+                    f"Получено сообщение с неверным адресатом: {destination}",
+                )
+                return
+
+            allowed, reason = check_security_policy(sender, self.name, operation)
+            if not allowed:
+                self.logger.warning(
+                    "[%s] отклонено входящее сообщение: %s",
+                    self.name,
+                    reason,
+                )
+                self.report_status("POLICY_VIOLATION", reason)
+                return
+
+            if not isinstance(data, dict):
+                raise ValueError("Поле data должно быть JSON-объектом")
+
             self.handle_message(message)
-        except Exception as e:
-            print(f"[{self.name}] Ошибка разбора сообщения: {e}")
+        except Exception:
+            self.logger.exception("[%s] ошибка обработки MQTT-сообщения", self.name)
+            self.report_status("FAULT", "Ошибка обработки входящего сообщения")
 
-    def handle_message(self, message: dict):
-        pass
+    def handle_message(self, message: dict[str, Any]):
+        """Переопределяется конкретной сущностью."""
 
-    def send(self, destination: str, operation: str, data: dict):
-        """Все сообщения отправляются исключительно через Монитор безопасности."""
+    def send(
+        self,
+        destination: str,
+        operation: str,
+        data: dict[str, Any],
+    ) -> bool:
+        """Проверить разрешённость потока и отправить сообщение адресату."""
+        allowed, reason = check_security_policy(
+            self.name, destination, operation
+        )
+        if not allowed:
+            self.logger.warning("[%s] отправка заблокирована: %s", self.name, reason)
+            self.report_status("POLICY_VIOLATION", reason)
+            return False
+
+        if not self._connected.is_set():
+            self.logger.error(
+                "[%s] сообщение не отправлено: MQTT-клиент не подключён",
+                self.name,
+            )
+            self.report_status("FAULT", "Нет соединения с MQTT-брокером")
+            return False
+
         envelope = {
-            'sender': self.name,
-            'destination': destination,
-            'operation': operation,
-            'data': data,
-            'timestamp': time.time(),
+            "sender": self.name,
+            "destination": destination,
+            "operation": operation,
+            "data": data,
+            "timestamp": time.time(),
         }
-        self.client.publish(MONITOR_INBOX, json.dumps(envelope))
+        try:
+            result = self.client.publish(
+                f"sokol/entity/{destination}",
+                json.dumps(envelope, ensure_ascii=False, allow_nan=False),
+                qos=1,
+            )
+            if result.rc != mqtt.MQTT_ERR_SUCCESS:
+                self.report_status("FAULT", f"Ошибка публикации MQTT: код {result.rc}")
+                return False
+            return True
+        except (TypeError, ValueError):
+            self.logger.exception("[%s] не удалось сериализовать сообщение", self.name)
+            self.report_status("FAULT", "Ошибка сериализации MQTT-сообщения")
+            return False
+
+    def report_status(self, status_code: str, detail: str = ""):
+        """Передать самодиагностике код состояния по разрешённому потоку."""
+        if status_code not in HEALTH_STATUS_CODES:
+            status_code = "FAULT"
+
+        self._status_code = status_code
+        self._status_detail = detail
+
+        if self.name != "SelfDiagnostics" and self._connected.is_set():
+            self.send(
+                "SelfDiagnostics",
+                "heartbeat",
+                {"status_code": self._status_code, "detail": self._status_detail},
+            )
+
+    def _heartbeat_loop(self):
+        while not self._stop_event.is_set():
+            if self._connected.wait(timeout=0.25):
+                self.send(
+                    "SelfDiagnostics",
+                    "heartbeat",
+                    {"status_code": self._status_code, "detail": self._status_detail},
+                )
+                if self._stop_event.wait(HEALTH_INTERVAL_SECONDS):
+                    break
+
+    def maintenance(self):
+        """Периодическая проверка; переопределяется при необходимости."""
+
+    def _maintenance_loop(self):
+        while not self._stop_event.is_set():
+            try:
+                self.maintenance()
+            except Exception:
+                self.logger.exception("[%s] ошибка периодической проверки", self.name)
+                self.report_status("FAULT", "Ошибка периодической проверки")
+            self._stop_event.wait(MAINTENANCE_INTERVAL_SECONDS)
 
     def start(self):
         self.client.connect(self.broker_host, self.broker_port, 60)
         self.client.loop_start()
 
+        self._maintenance_thread = threading.Thread(
+            target=self._maintenance_loop,
+            name=f"{self.name}-maintenance",
+            daemon=True,
+        )
+        self._maintenance_thread.start()
+
+        if self.name != "SelfDiagnostics":
+            self._heartbeat_thread = threading.Thread(
+                target=self._heartbeat_loop,
+                name=f"{self.name}-heartbeat",
+                daemon=True,
+            )
+            self._heartbeat_thread.start()
+
     def stop(self):
-        self.client.loop_stop()
-        self.client.disconnect()
-
-
-class SecurityMonitor(BaseEntity):
-    """9. Монитор безопасности (единая точка контроля политик, default deny)."""
-
-    def __init__(self, logger, **kwargs):
-        super().__init__('SecurityMonitor', **kwargs)
-        self.logger = logger
-        self.heartbeats = {name: time.time() for name in ENTITY_INTEGRITY}
-
-    def _on_connect(self, client, userdata, flags, rc, properties=None):
-        super()._on_connect(client, userdata, flags, rc, properties)
-        if rc == 0:
-            client.subscribe(MONITOR_INBOX)
-
-    def handle_message(self, message: dict):
-        sender = message.get('sender')
-        destination = message.get('destination')
-        operation = message.get('operation')
-
-        if sender in self.heartbeats:
-            self.heartbeats[sender] = time.time()
-
-        allowed, reason = check_security_policy(sender, destination, operation)
-        if allowed:
-            self.client.publish(f"sokol/entity/{destination}", json.dumps(message))
-        else:
-            self.logger.warning(f"[МБ БЛОКИРОВКА] {reason}")
-            alert = {
-                'sender': 'SecurityMonitor',
-                'destination': 'SelfDiagnostics',
-                'operation': 'health_metrics',
-                'data': {'module': sender, 'code': 'POLICY_VIOLATION', 'detail': reason},
-                'timestamp': time.time(),
-            }
-            self.client.publish("sokol/entity/SelfDiagnostics", json.dumps(alert))
+        self._stop_event.set()
+        for thread in (self._heartbeat_thread, self._maintenance_thread):
+            if thread and thread.is_alive():
+                thread.join(timeout=2.0)
+        try:
+            self.client.loop_stop()
+            self.client.disconnect()
+        except Exception:
+            self.logger.exception("[%s] ошибка при остановке MQTT-клиента", self.name)
 
 
 class CommModule(BaseEntity):
-    """1. Связь (низкоцелостная)."""
+    """1. Связь — получает внешний пакет телеметрии."""
 
     def __init__(self, **kwargs):
-        super().__init__('Comm', **kwargs)
+        super().__init__("Comm", **kwargs)
 
-    def receive_external_packet(self, packet: dict):
-        self.send('TelemetryFilter', 'raw_telemetry', packet)
+    def receive_external_packet(self, packet: dict[str, Any]) -> bool:
+        return self.send("TelemetryFilter", "raw_telemetry", packet)
 
 
 class TelemetryFilter(BaseEntity):
-    """10. Фильтр телеметрии (повышающая целостность: MAC, anti-replay, скользящее окно)."""
+    """Фильтр телеметрии — MAC, anti-replay и анализ временных рядов."""
 
     def __init__(self, **kwargs):
-        super().__init__('TelemetryFilter', **kwargs)
+        super().__init__("TelemetryFilter", **kwargs)
         self.last_seq = -1
-        self.window_analyzer = SlidingWindowAnalyzer(window_size=15)
+        self.window_analyzer = SlidingWindowAnalyzer(
+            window_size=15,
+            min_samples=8,
+        )
 
-    def handle_message(self, message: dict):
-        pkt = message['data']
-        seq = pkt.get('seq', -1)
-        mac = pkt.get('mac', '')
-        payload_core = f"{seq}:{pkt.get('lat')}:{pkt.get('lon')}:{pkt.get('vel')}"
+    def handle_message(self, message: dict[str, Any]):
+        packet = dict(message["data"])
 
-        if not hmac.compare_digest(mac, sign_payload(payload_core)):
-            self.send('SecurityMonitor', 'bad_packet', {'reason': 'INVALID_MAC'})
+        try:
+            seq = int(packet["seq"])
+            supplied_mac = str(packet["mac"])
+            expected_mac = sign_payload(packet)
+        except (KeyError, TypeError, ValueError):
+            self.report_status("DEGRADED", "Пакет телеметрии имеет неверный формат")
+            return
+
+        if not hmac.compare_digest(supplied_mac, expected_mac):
+            self.logger.warning("[Фильтр телеметрии] отклонён пакет: неверный MAC")
+            self.report_status("DEGRADED", "INVALID_MAC")
             return
 
         if seq <= self.last_seq:
-            self.send('SecurityMonitor', 'bad_packet', {'reason': f'REPLAY_DETECTED seq={seq}'})
+            self.logger.warning(
+                "[Фильтр телеметрии] повторная передача пакета seq=%s",
+                seq,
+            )
+            self.report_status("DEGRADED", f"REPLAY_DETECTED seq={seq}")
             return
+
+        numeric_fields = ("lat", "lon", "vel", "alt", "eph", "roll", "pitch")
+        try:
+            for field in numeric_fields:
+                packet[field] = float(packet[field])
+                if not math.isfinite(packet[field]):
+                    raise ValueError(f"Поле {field} не является конечным числом")
+            packet["satellites"] = int(packet["satellites"])
+        except (KeyError, TypeError, ValueError):
+            self.report_status("DEGRADED", "В телеметрии обнаружены некорректные поля")
+            return
+
         self.last_seq = seq
+        vel_outlier, vel_detail = self.window_analyzer.check_value(
+            "vel", packet["vel"]
+        )
+        alt_outlier, alt_detail = self.window_analyzer.check_value(
+            "alt", packet["alt"]
+        )
 
-        is_vel_outlier, vel_msg = self.window_analyzer.check_value('vel', pkt.get('vel', 0.0))
-        is_alt_outlier, alt_msg = self.window_analyzer.check_value('alt', pkt.get('alt', 0.0))
+        packet["telem_anomaly"] = vel_outlier or alt_outlier
+        packet["anomaly_detail"] = (
+            vel_detail if vel_outlier
+            else alt_detail if alt_outlier
+            else "OK"
+        )
 
-        pkt['telem_anomaly'] = is_vel_outlier or is_alt_outlier
-        pkt['anomaly_detail'] = vel_msg if is_vel_outlier else (alt_msg if is_alt_outlier else 'OK')
-        self.send('PositionVerifier', 'verified_telem', pkt)
+        if packet["telem_anomaly"]:
+            self.report_status("DEGRADED", packet["anomaly_detail"])
+
+        self.send("PositionVerifier", "checked_telemetry", packet)
 
 
 class GNSSModule(BaseEntity):
-    """4. GNSS (низкоцелостная)."""
+    """4. GNSS — низкоцелостный источник спутниковых координат."""
 
     def __init__(self, **kwargs):
-        super().__init__('GNSS', **kwargs)
+        super().__init__("GNSS", **kwargs)
 
-    def publish_fix(self, lat: float, lon: float, eph: float, satellites: int):
-        self.send('PositionVerifier', 'gnss_coords', {
-            'lat': lat,
-            'lon': lon,
-            'eph': eph,
-            'satellites': satellites,
-        })
+    def publish_fix(
+        self,
+        seq: int,
+        lat: float,
+        lon: float,
+        eph: float,
+        satellites: int,
+    ) -> bool:
+        return self.send(
+            "PositionVerifier",
+            "gnss_position",
+            {
+                "seq": seq,
+                "lat": lat,
+                "lon": lon,
+                "eph": eph,
+                "satellites": satellites,
+            },
+        )
 
 
 class INSModule(BaseEntity):
-    """5. ИНС (высокоцелостная)."""
+    """5. ИНС — высокоцелостный источник инерциальных данных."""
 
     def __init__(self, **kwargs):
-        super().__init__('INS', **kwargs)
+        super().__init__("INS", **kwargs)
 
-    def publish_inertial(self, lat: float, lon: float, vel: float, roll: float, pitch: float):
-        self.send('PositionVerifier', 'ins_data', {
-            'lat': lat,
-            'lon': lon,
-            'vel': vel,
-            'roll': roll,
-            'pitch': pitch,
-        })
+    def publish_inertial(
+        self,
+        seq: int,
+        lat: float,
+        lon: float,
+        vel: float,
+        roll: float,
+        pitch: float,
+    ) -> bool:
+        return self.send(
+            "PositionVerifier",
+            "ins_position",
+            {
+                "seq": seq,
+                "lat": lat,
+                "lon": lon,
+                "vel": vel,
+                "roll": roll,
+                "pitch": pitch,
+            },
+        )
 
 
 class PositionVerifier(BaseEntity):
-    """11. Верификатор позиции (повышающая целостность: кросс-проверка + скользящее окно)."""
+    """Сопоставляет данные одного цикла GNSS, ИНС и фильтра."""
+
+    REQUIRED_INPUTS = {
+        "checked_telemetry",
+        "gnss_position",
+        "ins_position",
+    }
 
     def __init__(self, **kwargs):
-        super().__init__('PositionVerifier', **kwargs)
-        self.latest_gnss = None
-        self.latest_ins = None
-        self.latest_telem = None
-        self.window_analyzer = SlidingWindowAnalyzer(window_size=15)
+        super().__init__("PositionVerifier", **kwargs)
+        self.pending: dict[int, dict[str, Any]] = {}
+        self.last_valid_position = {"lat": 0.0, "lon": 0.0}
+        self.input_timeout_seconds = 2.5
 
-    def handle_message(self, message: dict):
-        op = message['operation']
-        data = message['data']
-        if op == 'gnss_coords':
-            self.latest_gnss = data
-        elif op == 'ins_data':
-            self.latest_ins = data
-        elif op == 'verified_telem':
-            self.latest_telem = data
+    def handle_message(self, message: dict[str, Any]):
+        operation = message["operation"]
+        data = message["data"]
+        try:
+            seq = int(data["seq"])
+        except (KeyError, TypeError, ValueError):
+            self.report_status("DEGRADED", "Входные данные не содержат номер цикла")
+            return
 
-        if self.latest_gnss and self.latest_ins:
-            self._verify_and_forward()
+        entry = self.pending.setdefault(
+            seq,
+            {"created_at": time.monotonic()},
+        )
+        entry[operation] = data
 
-    def _verify_and_forward(self):
-        gnss = self.latest_gnss
-        ins = self.latest_ins
-        telem = self.latest_telem or {}
+        if self.REQUIRED_INPUTS.issubset(entry):
+            self._verify_and_forward(seq, entry)
+            self.pending.pop(seq, None)
 
-        eph_outlier, eph_msg = self.window_analyzer.check_value('gnss_eph', gnss['eph'])
-        lat_outlier, lat_msg = self.window_analyzer.check_value('gnss_lat', gnss['lat'])
+        for old_seq in list(self.pending):
+            if old_seq < seq - 32:
+                self._fail_incomplete(old_seq, self.pending.pop(old_seq))
 
-        diff = abs(gnss['lat'] - ins['lat']) + abs(gnss['lon'] - ins['lon'])
-        gnss_lost = (gnss['lat'] == 0.0 and gnss['lon'] == 0.0) or gnss['satellites'] < 4
+    def _verify_and_forward(self, seq: int, entry: dict[str, Any]):
+        gnss = entry["gnss_position"]
+        ins = entry["ins_position"]
+        telemetry = entry["checked_telemetry"]
 
-        anomaly_flag = bool(
-            gnss_lost or diff > 0.01 or eph_outlier or lat_outlier or telem.get('telem_anomaly', False)
+        gnss_lost = (
+            (gnss["lat"] == 0.0 and gnss["lon"] == 0.0)
+            or gnss["satellites"] < 4
+        )
+        position_diff = (
+            abs(gnss["lat"] - ins["lat"])
+            + abs(gnss["lon"] - ins["lon"])
+        )
+        telemetry_diff = (
+            abs(telemetry["lat"] - ins["lat"])
+            + abs(telemetry["lon"] - ins["lon"])
         )
 
-        reason = "OK"
-        if gnss_lost:
-            reason = (
-                f"Потеря/спуфинг GNSS (lat={gnss['lat']}, lon={gnss['lon']}, "
-                f"sats={gnss['satellites']}, eph={gnss['eph']:.1f})"
-            )
-        elif diff > 0.01:
-            reason = f"Расхождение GNSS и ИНС превысило порог (diff={diff:.4f})"
-        elif eph_outlier or lat_outlier:
-            reason = eph_msg if eph_outlier else lat_msg
-        elif telem.get('telem_anomaly'):
-            reason = telem.get('anomaly_detail', 'Аномалия телеметрии')
+        anomaly = bool(
+            gnss_lost
+            or position_diff > 0.01
+            or telemetry_diff > 0.01
+            or telemetry.get("telem_anomaly", False)
+        )
 
-        confirmed = {
-            'lat': ins['lat'] if anomaly_flag else gnss['lat'],
-            'lon': ins['lon'] if anomaly_flag else gnss['lon'],
-            'anomaly_flag': anomaly_flag,
-            'reason': reason,
-            'source': 'INS' if anomaly_flag else 'GNSS+INS',
+        if gnss_lost:
+            reason = "Потеря или недостоверность сигнала GNSS"
+        elif position_diff > 0.01:
+            reason = f"Расхождение GNSS и ИНС: {position_diff:.6f}"
+        elif telemetry_diff > 0.01:
+            reason = f"Расхождение телеметрии и ИНС: {telemetry_diff:.6f}"
+        elif telemetry.get("telem_anomaly"):
+            reason = telemetry.get("anomaly_detail", "Аномалия телеметрии")
+        else:
+            reason = "OK"
+
+        position = {
+            "seq": seq,
+            "lat": ins["lat"] if anomaly else gnss["lat"],
+            "lon": ins["lon"] if anomaly else gnss["lon"],
+            "anomaly_flag": anomaly,
+            "reason": reason,
+            "source": "INS" if anomaly else "GNSS+INS",
         }
-        self.send('CSU', 'confirmed_position', confirmed)
-        self.send('DetectionValidator', 'confirmed_pos', confirmed)
-        self.latest_gnss = None
+
+        if not anomaly:
+            self.last_valid_position = {
+                "lat": position["lat"],
+                "lon": position["lon"],
+            }
+
+        self._forward_position(position)
+
+    def _fail_incomplete(self, seq: int, entry: dict[str, Any]):
+        """Неполный набор входных данных не считается безопасной позицией."""
+        ins = entry.get("ins_position")
+        fallback = ins or self.last_valid_position
+        position = {
+            "seq": seq,
+            "lat": float(fallback.get("lat", 0.0)),
+            "lon": float(fallback.get("lon", 0.0)),
+            "anomaly_flag": True,
+            "reason": "Не получены все данные одного цикла для проверки позиции",
+            "source": "INS" if ins else "LAST_KNOWN",
+        }
+        self.report_status("DEGRADED", position["reason"])
+        self._forward_position(position)
+
+    def _forward_position(self, position: dict[str, Any]):
+        self.send("CSU", "verified_position", position)
+        self.send("DetectionValidator", "verified_position", position)
+
+    def maintenance(self):
+        now = time.monotonic()
+        expired = [
+            seq for seq, entry in self.pending.items()
+            if now - entry["created_at"] > self.input_timeout_seconds
+        ]
+        for seq in expired:
+            entry = self.pending.pop(seq)
+            self._fail_incomplete(seq, entry)
 
 
 class CameraModule(BaseEntity):
-    """8. Камера (низкоцелостная)."""
+    """8. Камера — передаёт кадр модулю детекции."""
 
     def __init__(self, **kwargs):
-        super().__init__('Camera', **kwargs)
+        super().__init__("Camera", **kwargs)
 
-    def capture_frame(self, frame_id: int, defect_candidate: dict | None = None):
-        self.send('DefectDetector', 'road_image', {
-            'frame_id': frame_id,
-            'candidate': defect_candidate,
-        })
+    def capture_frame(
+        self,
+        frame_id: int,
+        candidate: dict[str, Any] | None = None,
+    ) -> bool:
+        return self.send(
+            "DefectDetector",
+            "image",
+            {"frame_id": frame_id, "candidate": candidate},
+        )
 
 
 class DefectDetector(BaseEntity):
-    """7. Модуль детекции дефектов (низкоцелостная)."""
+    """7. Модуль детекции — формирует результат по принятому кадру."""
 
     def __init__(self, **kwargs):
-        super().__init__('DefectDetector', **kwargs)
+        super().__init__("DefectDetector", **kwargs)
 
-    def handle_message(self, message: dict):
-        frame = message['data']
-        if frame.get('candidate'):
-            self.send('DetectionValidator', 'raw_defect', frame['candidate'])
+    def handle_message(self, message: dict[str, Any]):
+        frame = message["data"]
+        candidate = frame.get("candidate")
+        if not candidate:
+            return
+
+        result = dict(candidate)
+        result["frame_id"] = frame.get("frame_id")
+        self.send("DetectionValidator", "detection_result", result)
 
 
 class DetectionValidator(BaseEntity):
-    """12. Валидатор детекции (повышающая целостность)."""
+    """12. Проверяет результат детекции перед передачей в ЦСУ."""
 
-    ALLOWED_TYPES = {'POTHOLE', 'CRACK', 'MARKING_WEAR'}
+    ALLOWED_TYPES = {"POTHOLE", "CRACK", "MARKING_WEAR"}
+    IMAGE_WIDTH = 1920
+    IMAGE_HEIGHT = 1080
 
     def __init__(self, **kwargs):
-        super().__init__('DetectionValidator', **kwargs)
-        self.current_pos = None
-        self.confirm_streak = {}
+        super().__init__("DetectionValidator", **kwargs)
+        self.current_position: dict[str, Any] | None = None
+        self.observed_frames: dict[str, set[int]] = defaultdict(set)
+        self.confirmed_types: set[str] = set()
 
-    def handle_message(self, message: dict):
-        if message['operation'] == 'confirmed_pos':
-            self.current_pos = message['data']
-        elif message['operation'] == 'raw_defect':
-            defect = message['data']
-            d_type = defect.get('type')
-            conf = defect.get('confidence', 0.0)
+    def _reject(self, reason: str):
+        self.send(
+            "CSU",
+            "checked_defect_record",
+            {"valid": False, "reason": reason},
+        )
 
-            if d_type not in self.ALLOWED_TYPES or not (0.75 <= conf <= 1.0):
-                self.send('CSU', 'verified_defect', {
-                    'valid': False,
-                    'reason': f'Невалидный дефект: type={d_type}, conf={conf}',
-                })
-                return
+    def handle_message(self, message: dict[str, Any]):
+        operation = message["operation"]
+        data = message["data"]
 
-            self.confirm_streak[d_type] = self.confirm_streak.get(d_type, 0) + 1
-            if self.confirm_streak[d_type] >= 2:
-                self.send('CSU', 'verified_defect', {
-                    'valid': True,
-                    'type': d_type,
-                    'confidence': conf,
-                    'coords': self.current_pos,
-                })
+        if operation == "verified_position":
+            self.current_position = data
+            return
+
+        if operation != "detection_result":
+            return
+
+        defect_type = data.get("type")
+        confidence = data.get("confidence", 0.0)
+        frame_id = data.get("frame_id")
+        image_coordinates = data.get("image_coordinates")
+
+        if defect_type not in self.ALLOWED_TYPES:
+            self._reject(f"Недопустимый тип дефекта: {defect_type}")
+            return
+
+        try:
+            confidence = float(confidence)
+            frame_id = int(frame_id)
+            x = float(image_coordinates["x"])
+            y = float(image_coordinates["y"])
+        except (TypeError, ValueError, KeyError):
+            self._reject("Не заполнены confidence, frame_id или координаты кадра")
+            return
+
+        if not math.isfinite(confidence) or not 0.75 <= confidence <= 1.0:
+            self._reject(f"Недопустимая достоверность результата: {confidence}")
+            return
+
+        if (
+            not math.isfinite(x)
+            or not math.isfinite(y)
+            or not (0 <= x < self.IMAGE_WIDTH)
+            or not (0 <= y < self.IMAGE_HEIGHT)
+        ):
+            self._reject("Координаты дефекта выходят за границы изображения")
+            return
+
+        if self.current_position is None or self.current_position.get("anomaly_flag"):
+            self._reject("Нет проверенной позиции для привязки дефекта")
+            return
+
+        if frame_id in self.observed_frames[defect_type]:
+            self._reject(f"Повторный результат для кадра {frame_id}")
+            return
+
+        self.observed_frames[defect_type].add(frame_id)
+        if len(self.observed_frames[defect_type]) < 2:
+            return
+        if defect_type in self.confirmed_types:
+            return
+
+        self.confirmed_types.add(defect_type)
+        self.send(
+            "CSU",
+            "checked_defect_record",
+            {
+                "valid": True,
+                "type": defect_type,
+                "confidence": confidence,
+                "frame_ids": sorted(self.observed_frames[defect_type]),
+                "image_coordinates": {"x": x, "y": y},
+                "position": {
+                    "lat": self.current_position["lat"],
+                    "lon": self.current_position["lon"],
+                },
+            },
+        )
 
 
 class SelfDiagnostics(BaseEntity):
-    """6. Система самодиагностики (повышающая целостность)."""
+    """Следит за heartbeat сущностей и передаёт решение ЦСУ."""
 
-    def __init__(self, **kwargs):
-        super().__init__('SelfDiagnostics', **kwargs)
-        self.violations = 0
+    MONITORED_ENTITIES = tuple(
+        name for name in ENTITY_INTEGRITY if name != "SelfDiagnostics"
+    )
 
-    def handle_message(self, message: dict):
-        data = message['data']
-        if data.get('code') == 'POLICY_VIOLATION':
-            self.violations += 1
-            self.send('CSU', 'system_health', {
-                'healthy': False,
-                'reason': f"Зафиксирована попытка нарушения политики от {data.get('module')}",
-            })
+    def __init__(
+        self,
+        heartbeat_timeout: float = 3.5,
+        startup_grace: float = 4.0,
+        **kwargs,
+    ):
+        super().__init__("SelfDiagnostics", **kwargs)
+        self.heartbeat_timeout = heartbeat_timeout
+        self.startup_grace = startup_grace
+        self.started_at = time.monotonic()
+        self.last_seen: dict[str, float] = {}
+        self.status_by_entity: dict[str, str] = {}
+        self.detail_by_entity: dict[str, str] = {}
+        self.last_decision: tuple[Any, ...] | None = None
+
+    def handle_message(self, message: dict[str, Any]):
+        if message["operation"] != "heartbeat":
+            return
+
+        sender = message["sender"]
+        data = message["data"]
+        if sender not in self.MONITORED_ENTITIES:
+            return
+
+        status = data.get("status_code", "FAULT")
+        if status not in HEALTH_STATUS_CODES:
+            status = "FAULT"
+
+        self.last_seen[sender] = time.monotonic()
+        self.status_by_entity[sender] = status
+        self.detail_by_entity[sender] = str(data.get("detail", ""))
+
+    def maintenance(self):
+        now = time.monotonic()
+        if now - self.started_at < self.startup_grace:
+            return
+
+        issues = []
+        for entity in self.MONITORED_ENTITIES:
+            last_seen = self.last_seen.get(entity)
+            if last_seen is None or now - last_seen > self.heartbeat_timeout:
+                issues.append(f"{entity}: heartbeat отсутствует или устарел")
+                continue
+
+            status = self.status_by_entity.get(entity, "FAULT")
+            if status != "OK":
+                detail = self.detail_by_entity.get(entity, "")
+                suffix = f" ({detail})" if detail else ""
+                issues.append(f"{entity}: {status}{suffix}")
+
+        healthy = not issues
+        fingerprint = (healthy, tuple(sorted(issues)))
+        if fingerprint == self.last_decision:
+            return
+
+        reason = (
+            "Все контролируемые сущности отвечают штатно"
+            if healthy else "; ".join(issues)
+        )
+        sent = self.send(
+            "CSU",
+            "health_decision",
+            {
+                "healthy": healthy,
+                "status_code": "OK" if healthy else "DEGRADED",
+                "reason": reason,
+                "affected_entities": [
+                    item.split(":", 1)[0] for item in issues
+                ],
+            },
+        )
+        if sent:
+            self.last_decision = fingerprint
 
 
 class MotionControl(BaseEntity):
-    """3. Управление перемещением (высокоцелостная по П2)."""
+    """3. Рассчитывает параметры движения и выполняет команду ЦСУ."""
 
-    def __init__(self, **kwargs):
-        super().__init__('MotionControl', **kwargs)
-        self.mode = 'MISSION'
+    def __init__(
+        self,
+        mission_target: tuple[float, float] = (47.398, 8.546),
+        **kwargs,
+    ):
+        super().__init__("MotionControl", **kwargs)
+        self.mode = "MISSION"
+        self.mission_target = mission_target
 
-    def handle_message(self, message: dict):
-        cmd = message['data'].get('command')
-        if cmd == 'LAND':
-            self.mode = 'EMERGENCY_LANDING'
-        self.send('CSU', 'nav_status', {'mode': self.mode, 'status': 'EXECUTED'})
+    @staticmethod
+    def _route_parameters(
+        lat: float,
+        lon: float,
+        target_lat: float,
+        target_lon: float,
+    ) -> tuple[float, float]:
+        earth_radius = 6_371_000.0
+        lat1 = math.radians(lat)
+        lat2 = math.radians(target_lat)
+        delta_lat = math.radians(target_lat - lat)
+        delta_lon = math.radians(target_lon - lon)
+
+        a = (
+            math.sin(delta_lat / 2) ** 2
+            + math.cos(lat1) * math.cos(lat2)
+            * math.sin(delta_lon / 2) ** 2
+        )
+        distance = 2 * earth_radius * math.atan2(
+            math.sqrt(a),
+            math.sqrt(max(0.0, 1.0 - a)),
+        )
+        y = math.sin(delta_lon) * math.cos(lat2)
+        x = (
+            math.cos(lat1) * math.sin(lat2)
+            - math.sin(lat1) * math.cos(lat2) * math.cos(delta_lon)
+        )
+        azimuth = (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+        return azimuth, distance
+
+    def handle_message(self, message: dict[str, Any]):
+        if message["operation"] != "nav_command":
+            return
+
+        data = message["data"]
+        command = str(data.get("command", "")).lower()
+        lat = float(data.get("lat", 0.0))
+        lon = float(data.get("lon", 0.0))
+
+        if command == "land":
+            self.mode = "EMERGENCY_LANDING"
+        elif command == "continue":
+            self.mode = "MISSION"
+        else:
+            self.report_status("DEGRADED", f"Неизвестная команда движения: {command}")
+            return
+
+        azimuth, distance = self._route_parameters(
+            lat, lon, self.mission_target[0], self.mission_target[1]
+        )
+        self.send(
+            "CSU",
+            "motion_status",
+            {
+                "azimuth": round(azimuth, 2),
+                "distance": round(distance, 2),
+                "target_reached": distance <= 5.0,
+                "mode": self.mode,
+            },
+        )
 
 
 class EventLog(BaseEntity):
-    """13. Журнал событий (высокоцелостная, запись только от ЦСУ)."""
+    """Журнал событий — принимает записи только от ЦСУ."""
 
-    def __init__(self, logger, **kwargs):
-        super().__init__('EventLog', **kwargs)
-        self.logger = logger
+    def __init__(self, **kwargs):
+        super().__init__("EventLog", **kwargs)
 
-    def handle_message(self, message: dict):
-        record = message['data']
-        level = record.get('level', 'INFO')
-        text = record.get('text', '')
-        if level == 'CRITICAL':
-            self.logger.critical(f"[ЖУРНАЛ ЦСУ] {text}")
-        elif level == 'ERROR':
-            self.logger.error(f"[ЖУРНАЛ ЦСУ] {text}")
-        elif level == 'WARNING':
-            self.logger.warning(f"[ЖУРНАЛ ЦСУ] {text}")
-        else:
-            self.logger.info(f"[ЖУРНАЛ ЦСУ] {text}")
+    def handle_message(self, message: dict[str, Any]):
+        event = message["data"]
+        level = str(event.get("level", "INFO")).upper()
+        text = str(event.get("text", ""))
+
+        log_method = {
+            "DEBUG": self.logger.debug,
+            "INFO": self.logger.info,
+            "WARNING": self.logger.warning,
+            "ERROR": self.logger.error,
+            "CRITICAL": self.logger.critical,
+        }.get(level, self.logger.info)
+        log_method("[ЖУРНАЛ ЦСУ] %s", text)
 
 
 class CSU(BaseEntity):
-    """2. ЦСУ (высокоцелостная, минимальный размер: только решения «продолжать / посадка»)."""
+    """Принимает проверенные данные и выбирает: продолжать полёт или садиться."""
 
     ZONE_LAT = (47.390, 47.405)
     ZONE_LON = (8.540, 8.550)
 
     def __init__(self, **kwargs):
-        super().__init__('CSU', **kwargs)
+        super().__init__("CSU", **kwargs)
         self.landed = False
+        self.last_motion_status: dict[str, Any] | None = None
 
-    def handle_message(self, message: dict):
-        op = message['operation']
-        data = message['data']
+    def _append_event(self, level: str, text: str):
+        self.send("EventLog", "append", {"level": level, "text": text})
 
-        if op == 'confirmed_position':
-            lat, lon = data['lat'], data['lon']
-            in_zone = (self.ZONE_LAT[0] <= lat <= self.ZONE_LAT[1]) and (self.ZONE_LON[0] <= lon <= self.ZONE_LON[1])
+    def _start_landing(
+        self,
+        reason: str,
+        lat: float | None = None,
+        lon: float | None = None,
+    ):
+        if self.landed:
+            return
 
-            if data['anomaly_flag'] or not in_zone:
-                if not self.landed:
-                    self.landed = True
-                    self.send('MotionControl', 'nav_command', {'command': 'LAND', 'lat': lat, 'lon': lon})
-                    self.send('EventLog', 'write_log', {
-                        'level': 'ERROR',
-                        'text': f"АВАРИЙНАЯ ПОСАДКА! Причина: {data['reason']}. Координаты ИНС: ({lat:.6f}, {lon:.6f})",
-                    })
+        self.landed = True
+        position = {"lat": float(lat or 0.0), "lon": float(lon or 0.0)}
+        self.send(
+            "MotionControl",
+            "nav_command",
+            {"command": "land", **position},
+        )
+        self._append_event(
+            "ERROR",
+            (
+                f"Аварийная посадка. Причина: {reason}. "
+                f"Позиция: ({position['lat']:.6f}, {position['lon']:.6f})"
+            ),
+        )
+
+    def _handle_position(self, data: dict[str, Any]):
+        lat = float(data["lat"])
+        lon = float(data["lon"])
+        in_zone = (
+            self.ZONE_LAT[0] <= lat <= self.ZONE_LAT[1]
+            and self.ZONE_LON[0] <= lon <= self.ZONE_LON[1]
+        )
+
+        if data.get("anomaly_flag") or not in_zone:
+            self._start_landing(
+                data.get("reason", "Позиция вне разрешённой зоны"),
+                lat,
+                lon,
+            )
+            return
+
+        if self.landed:
+            return
+
+        self.send(
+            "MotionControl",
+            "nav_command",
+            {"command": "continue", "lat": lat, "lon": lon},
+        )
+        self._append_event(
+            "INFO",
+            (
+                f"Позиция проверена ({data.get('source', 'GNSS+INS')}): "
+                f"lat={lat:.6f}, lon={lon:.6f}"
+            ),
+        )
+
+    def handle_message(self, message: dict[str, Any]):
+        operation = message["operation"]
+        data = message["data"]
+
+        if operation == "verified_position":
+            self._handle_position(data)
+
+        elif operation == "checked_defect_record":
+            if data.get("valid"):
+                position = data.get("position", {})
+                self._append_event(
+                    "INFO",
+                    (
+                        f"Подтверждён дефект: {data.get('type')}, "
+                        f"confidence={data.get('confidence')}, "
+                        f"координаты=({position.get('lat')}, {position.get('lon')})"
+                    ),
+                )
             else:
-                self.send('MotionControl', 'nav_command', {'command': 'CONTINUE', 'lat': lat, 'lon': lon})
-                self.send('EventLog', 'write_log', {
-                    'level': 'INFO',
-                    'text': f"Полёт в норме ({data['source']}): lat={lat:.6f}, lon={lon:.6f}",
-                })
+                self._append_event(
+                    "WARNING",
+                    f"Результат детекции отклонён: {data.get('reason')}",
+                )
 
-        elif op == 'verified_defect':
-            if data.get('valid'):
-                self.send('EventLog', 'write_log', {
-                    'level': 'INFO',
-                    'text': f"Зафиксирован подтверждённый дефект полотна: {data['type']} (conf={data['confidence']})",
-                })
+        elif operation == "health_decision":
+            if not data.get("healthy", False):
+                self._start_landing(
+                    f"Самодиагностика: {data.get('reason', 'обнаружен отказ')}"
+                )
             else:
-                self.send('EventLog', 'write_log', {
-                    'level': 'WARNING',
-                    'text': f"Отброшено сообщение детектора: {data.get('reason')}",
-                })
+                self.logger.info("[ЦСУ] самодиагностика: все сущности отвечают штатно")
 
-        elif op == 'system_health':
-            if not data.get('healthy'):
-                self.send('EventLog', 'write_log', {
-                    'level': 'WARNING',
-                    'text': f"Сигнал самодиагностики: {data.get('reason')}",
-                })
+        elif operation == "motion_status":
+            self.last_motion_status = data
+            if data.get("target_reached"):
+                self._append_event(
+                    "INFO",
+                    "Управление перемещением сообщило о достижении контрольной точки",
+                )
