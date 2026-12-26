@@ -7,7 +7,7 @@
 Открыть CMD или PowerShell и перейти в каталог проекта:
 
 ```powershell
-cd shop/django-test
+cd solutions\lab_04_cyberimmune_shop\shop\django-test
 python -m venv .venv
 .venv\Scripts\activate
 python -m pip install -r requirements.txt
